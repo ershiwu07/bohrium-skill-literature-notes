@@ -36,3 +36,11 @@
   - `scripts/contract_validator.py` & `scripts/verify_notes.py`：对 Canonical 记录通过 `project_to_contract` 做真实动态 `output_contract` 往返校验，并支持对已投影 Harbor `/app/output/result.json` 做独立契约校验（`projected_contract` 模式）。
   - `tests/test_verify_notes.py`：新增催化化学别名掩盖冲突与条件迁移、无条件定义零误杀、标点/中文邻接歧义别名、多跳续表环、跨章节语义重复条目、任意自定义 Harbor 契约投影往返等 6 项泛化与反例测试。
 - 本地验证：`pytest -v`（27 passed）、`verify_notes.py --result references/paper_knowledge.example.json --json`（`ok: true`）与 `verify_notes.py --preflight .`（`PASS`, `file_count=23`）均通过（暂不 `git push` 与 `playground submit`）。
+
+## 2026-12-14｜完成 v2.2：科学计数法精度、本地 PDF 分栏抽取与 `--project` 原子导出闭环
+- 补齐实测发现的三项缺口中的两项可执行工程底座：
+  - `scripts/normalize.py`：泛化 `parse_decimal` 与 `_normalize_scientific_lexical`，在 NFKC 前先转义 Unicode 上标（避免 `10⁴` 被误转为 `104`），全面支持 `1.5e-4`、`1.5×10⁻⁴`、`10^{-6}`、`1E+3` 与极端指数防护，保持 `Decimal` ±0.5 ULP 容差比较一致。
+  - `scripts/source_parser.py`：新增纯标准库核心 + 可选 `pdfplumber`/`pypdf`/`pdftotext` 源文档体检与抽取脚本，实现几何双栏阅读顺序重排（`order_page_words`）、多栏交错不确定性提示（`READING_ORDER_UNCERTAIN`）、加密止损（`ENCRYPTED_SOURCE`）、损坏捕获（`CORRUPT_SOURCE`）、稀缺文本 OCR 提示（`OCR_LOW_CONFIDENCE`）、页数预算截断披露（`TRUNCATED_INPUT`）、标题预扫与体裁路由提示；`anchor_verifier.py` 支持直接消费其输出 bundle。
+  - `scripts/verify_notes.py` & `SKILL.md` / `SUBMISSION.md`：新增 `--project OUT_FILE`（与 `--allow-partial`），校验通过后先做动态 `output_contract` 投影并二次独立复核，再 `atomic_write_json` 落盘（阻断时拒绝覆盖写出）。
+  - `tests/test_verify_notes.py`：补充科学计数法与极值边界、`source_parser.py` 截断/损坏/双栏重排/交错不确定、以及 `source_parser -> verify_notes --project -> 二次终检` 端到端闭环测试。
+- 本地验证：`pytest -v`（30 passed）、`verify_notes.py --result references/paper_knowledge.example.json --json`（`ok: true`）与 `verify_notes.py --preflight .`（`PASS`, `file_count=24`）均通过（暂不 `git push` 与 `playground submit`）。

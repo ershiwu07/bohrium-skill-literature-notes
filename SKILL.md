@@ -42,6 +42,14 @@ description: Generate section-aligned, precondition-preserving, multi-granularit
 2. 初始化单调时钟预算器（`scripts/budget.py`）：达到软上限（48 请求 / 840 秒）即停止新增模型请求并输出已核验的部分结果（`status="partial"`），禁止隐藏重试或超时后掩盖失败。
 
 ### Step 1：本地体检与六类边界异常处置矩阵
+首先调用本地体检与分栏抽取工具提取源页块、候选标题、体裁路由提示与异常诊断（默认建议页数配额 `--max-pages 30`）：
+```bash
+python3 /skills/weekly-skill/scripts/source_parser.py \
+  --input <paper.pdf> \
+  --out /app/work/extracted.json \
+  --max-pages 30 \
+  --json
+```
 所有配额均为初始建议值 `[待本地验证]`；异常条目必须写入根 `uncertainties[]`（含 `uncertainty_id`, `scope`, `code`, `message`, `severity`, `affected_ids`），缺失字段保持 `null`，禁止用常识补全。
 
 | 异常场景与触发信号 | 本地动作 | 建议配额 `[待本地验证]` | 降级状态与诚实标注 |
@@ -72,13 +80,14 @@ description: Generate section-aligned, precondition-preserving, multi-granularit
 3. 严守 `review` 双状态诚实边界：`machine_status`（`pass|fail|not_applicable`）与 `semantic_status`（`pending|model_checked|human_confirmed|disputed`）分离，**`model_checked` 绝不伪装成 `human_confirmed`**；`PLAUSIBLE_UNSTATED` 必须显式披露为推断。
 
 ### Step 5：确定性审计、高风险批量复核与动态契约输出
-1. 运行纯标准库确定性核验器（也可对单篇/跨篇做独立检验）：
+1. 运行纯标准库确定性核验器（支持直接检验规范记录，或通过 `--project` 一次性校验并原子投影写入 `/app/output/result.json`）：
    ```bash
    python3 /skills/weekly-skill/scripts/verify_notes.py \
-     --result /app/work/candidate_result.json \
+     --result /app/work/canonical_record.json \
      --case /input/case.json \
-     --source /app/work/extracted_pages.json \
+     --source /app/work/extracted.json \
+     --project /app/output/result.json \
      --json
    ```
 2. 若出现 `QUALIFIER_RISK` 或高风险冲突，仅打包高风险条目与对应隔离白名单执行 **1–2 次批量语义复核**，并按需执行追加式局部修补（`modifications[]` 记录 `REPLACE_SPAN` 补回前提，或 `DISCLOSE_UNCERTAINTY` 如实披露缺口；**严禁靠删除核心结论换取通过**）。
-3. 通过 `scripts/contract_validator.py` 将规范记录投影至 `/input/case.json` 要求的 `output_contract`（原样复制 `case_id`，检查 `roundtrip_pass`），使用 `atomic_write_json` 写入 `/app/output/result.json` 后做二次独立校验。
+3. 当 `--project` 检测到阻断项时将拒绝写入输出文件；修复并二次通过后，再用 `verify_notes.py --result /app/output/result.json --case /input/case.json --json` 做独立终检。

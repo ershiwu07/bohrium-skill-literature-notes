@@ -21,26 +21,36 @@ from typing import Any
 try:
     from .anchor_verifier import SourceTextIndex, verify_anchors
     from .budget import verify_run_budget
-    from .contract_validator import is_canonical_record, validate_canonical_schema, verify_output_contract
+    from .contract_validator import (
+        is_canonical_record,
+        project_to_contract,
+        validate_canonical_schema,
+        verify_output_contract,
+    )
     from .fact_ledger import (
         build_sentence_whitelists,
         verify_fact_ledger_and_aliases,
         verify_sentence_whitelists,
     )
-    from .normalize import VerificationReport, loads_json_strict, read_json_strict
+    from .normalize import VerificationReport, atomic_write_json, loads_json_strict, read_json_strict
     from .qualifier_gate import verify_qualifiers_and_limitations
     from .repair import verify_modifications
     from .structure_mapper import verify_native_structure
 except ImportError:
     from anchor_verifier import SourceTextIndex, verify_anchors
     from budget import verify_run_budget
-    from contract_validator import is_canonical_record, validate_canonical_schema, verify_output_contract
+    from contract_validator import (
+        is_canonical_record,
+        project_to_contract,
+        validate_canonical_schema,
+        verify_output_contract,
+    )
     from fact_ledger import (
         build_sentence_whitelists,
         verify_fact_ledger_and_aliases,
         verify_sentence_whitelists,
     )
-    from normalize import VerificationReport, loads_json_strict, read_json_strict
+    from normalize import VerificationReport, atomic_write_json, loads_json_strict, read_json_strict
     from qualifier_gate import verify_qualifiers_and_limitations
     from repair import verify_modifications
     from structure_mapper import verify_native_structure
@@ -291,6 +301,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--case", metavar="FILE", help="Optional path to /input/case.json for dynamic contract checks.")
     parser.add_argument("--source", metavar="FILE", help="Optional path to extracted source text (.txt or .json).")
     parser.add_argument("--whitelists", metavar="FILE", help="Optional path to claims_audit JSON list for isolated whitelist check.")
+    parser.add_argument("--project", metavar="OUT_FILE", help="Project verified result to case.json output_contract and write atomically.")
+    parser.add_argument("--allow-partial", action="store_true", help="Allow --project write even if verification has blocking issues.")
     parser.add_argument("--json", action="store_true", help="Print machine-readable JSON verification report.")
 
     args = parser.parse_args(argv)
@@ -298,6 +310,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.preflight:
         report = run_preflight(args.preflight)
     elif args.result:
+        if args.project and not args.case:
+            print(json.dumps({"ok": False, "error": "--project requires --case FILE."}), file=sys.stderr)
+            return 2
         try:
             result_data = read_json_strict(args.result)
         except (ValueError, OSError) as exc:
@@ -319,6 +334,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             source_corpus=source_corpus,
             claims_audit=claims_audit,
         )
+        if args.project and case_data is not None:
+            if report.ok or args.allow_partial:
+                projected = project_to_contract(result_data, case_data) if is_canonical_record(result_data) else dict(result_data)
+                proj_report = VerificationReport(ok=True)
+                verify_output_contract(projected, case_data, proj_report)
+                if proj_report.ok or args.allow_partial:
+                    atomic_write_json(args.project, projected)
+                    report.metrics["projected_to"] = str(args.project)
+                    report.metrics["projected_ok"] = proj_report.ok
+                else:
+                    for err in proj_report.blocking_errors:
+                        report.add_error(err.code, err.location, err.message, err.suggested_action)
     else:
         parser.print_help()
         return 2

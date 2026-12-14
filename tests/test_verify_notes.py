@@ -19,6 +19,7 @@ import contract_validator as cv  # noqa: E402
 import fact_ledger as fl  # noqa: E402
 import normalize as norm  # noqa: E402
 import repair as rep  # noqa: E402
+import source_parser as sp  # noqa: E402
 import structure_mapper as sm  # noqa: E402
 import verify_notes as vn  # noqa: E402
 
@@ -583,3 +584,137 @@ def test_arbitrary_custom_harbor_contract_projection_and_projected_mode() -> Non
     rep_proj_ok = vn.verify_notes_bundle(projected_result, case_data=custom_case)
     assert rep_proj_ok.ok, rep_proj_ok.blocking_errors
     assert rep_proj_ok.metrics["verification_mode"] == "projected_contract"
+
+
+def test_scientific_notation_decimal_compatibility_and_bounds() -> None:
+    """Decimal ULP checker must support scientific notation (e-notation, 10^k, Unicode superscripts) and guard extreme exponents."""
+    assert norm.decimal_interval_compatible("1.5e-4", "0.00015") == (True, "exact")
+    assert norm.decimal_interval_compatible("1.5×10⁻⁴", "0.000152")[0] is True
+    assert norm.decimal_interval_compatible("1.5 × 10^{-4}", "0.00019")[0] is False
+    assert norm.decimal_interval_compatible("10⁴", "10000") == (True, "exact")
+    assert norm.decimal_interval_compatible("10⁻⁶", "1e-6") == (True, "exact")
+    assert norm.decimal_interval_compatible("-2.5E+3", "-2500") == (True, "exact")
+    assert norm.parse_decimal("1e9999999") is None
+
+
+def test_source_parser_text_truncation_corrupt_pdf_and_two_column_order(tmp_path: Path) -> None:
+    """source_parser must detect truncation, corrupt PDFs, two-column reading order, and uncertain layouts."""
+    # Multi-page plain text with max_pages budget cap
+    txt_file = tmp_path / "long_paper.txt"
+    txt_file.write_text(
+        "1. Introduction\nWe study attention.\f"
+        "2. Ablation\nWe evaluate F1 on benchmark.\f"
+        "3. Appendix\nExtra proofs.",
+        encoding="utf-8",
+    )
+    out_json = tmp_path / "extracted.json"
+    assert sp.main(["--input", str(txt_file), "--out", str(out_json), "--source-id", "src:transformer", "--max-pages", "2", "--json"]) == 0
+    bundle = norm.read_json_strict(out_json)
+    assert bundle["source"]["source_id"] == "src:transformer"
+    assert bundle["source"]["text_layer_status"] == "usable"
+    assert bundle["stats"]["total_pages"] == 3
+    assert bundle["stats"]["extracted_pages"] == 2
+    assert any(u["code"] == "TRUNCATED_INPUT" for u in bundle["uncertainties"])
+    assert len(bundle["candidate_headings"]) == 2
+
+    # Corrupt PDF created strictly inside tmp_path (never in repo)
+    bad_pdf = tmp_path / "broken.pdf"
+    bad_pdf.write_bytes(b"%PDF-1.4\n%%corrupted-body-no-xref")
+    bad_bundle = sp.inspect_and_extract_source(bad_pdf)
+    assert bad_bundle["source"]["text_layer_status"] == "corrupt"
+    assert any(u["code"] == "CORRUPT_SOURCE" for u in bad_bundle["uncertainties"])
+
+    # Geometric two-column word ordering: title banner + left column top-to-bottom + right column top-to-bottom
+    words = [
+        {"text": "Paper", "x0": 150, "x1": 240, "top": 20, "bottom": 35},
+        {"text": "Title", "x0": 250, "x1": 360, "top": 20, "bottom": 35},
+        {"text": "Left1", "x0": 40, "x1": 90, "top": 80, "bottom": 92},
+        {"text": "a1", "x0": 95, "x1": 120, "top": 80, "bottom": 92},
+        {"text": "a2", "x0": 125, "x1": 150, "top": 80, "bottom": 92},
+        {"text": "Left2", "x0": 40, "x1": 90, "top": 110, "bottom": 122},
+        {"text": "b1", "x0": 95, "x1": 120, "top": 110, "bottom": 122},
+        {"text": "b2", "x0": 125, "x1": 150, "top": 110, "bottom": 122},
+        {"text": "Right1", "x0": 320, "x1": 370, "top": 80, "bottom": 92},
+        {"text": "c1", "x0": 375, "x1": 400, "top": 80, "bottom": 92},
+        {"text": "c2", "x0": 405, "x1": 430, "top": 80, "bottom": 92},
+        {"text": "Right2", "x0": 320, "x1": 370, "top": 110, "bottom": 122},
+        {"text": "d1", "x0": 375, "x1": 400, "top": 110, "bottom": 122},
+        {"text": "d2", "x0": 405, "x1": 430, "top": 110, "bottom": 122},
+    ]
+    ordered, uncertain = sp.order_page_words(words, page_width=600.0)
+    assert not uncertain
+    assert ordered.splitlines() == ["Paper Title", "Left1 a1 a2", "Left2 b1 b2", "Right1 c1 c2", "Right2 d1 d2"]
+
+    # Interleaved wide crossing blocks inside column band trigger reading_order_uncertain=True
+    interleaved = words + [
+        {"text": f"WideSpan{i}", "x0": 100, "x1": 500, "top": 85 + i * 5, "bottom": 95 + i * 5}
+        for i in range(4)
+    ]
+    _, uncertain_flag = sp.order_page_words(interleaved, page_width=600.0)
+    assert uncertain_flag is True
+
+
+def test_source_parser_bundle_consumed_by_verify_notes_and_project_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """verify_notes must consume source_parser extracted.json directly and support --project atomic Harbor export."""
+    rec = _load_example()
+    src_txt = tmp_path / "transformer.txt"
+    src_txt.write_text(
+        "Abstract\nWe propose a new simple network architecture, the Transformer, based solely on attention mechanisms, dispensing with recurrence and convolutions entirely.",
+        encoding="utf-8",
+    )
+    extracted_path = tmp_path / "extracted.json"
+    sp.main(["--input", str(src_txt), "--out", str(extracted_path), "--source-id", "src:transformer"])
+
+    # Drop NTK paper so single-source corpus resolves src:transformer cleanly
+    rec_single = copy.deepcopy(rec)
+    rec_single["sources"] = [rec["sources"][0]]
+    rec_single["paper_cards"] = [rec["paper_cards"][0]]
+    rec_single["knowledge_items"] = [rec["knowledge_items"][0]]
+    rec_single["fact_ledger"] = [rec["fact_ledger"][0]]
+    rec_single["anchors"] = [rec["anchors"][0]]
+    rec_single["contract_mapping"]["field_maps"] = [
+        {"source_path": "/paper_cards", "target_path": "/papers", "required": True, "preserve_null": True},
+        {"source_path": "/knowledge_items", "target_path": "/notes", "required": True, "preserve_null": True},
+    ]
+    rec_path = tmp_path / "canonical.json"
+    case_path = tmp_path / "case.json"
+    out_result_path = tmp_path / "output" / "result.json"
+    norm.atomic_write_json(rec_path, rec_single)
+    norm.atomic_write_json(
+        case_path,
+        {
+            "case_id": "demo:cross-paper",
+            "output_contract": {"type": "object", "required": ["case_id", "papers", "notes"]},
+        },
+    )
+
+    rc = vn.main([
+        "--result", str(rec_path),
+        "--case", str(case_path),
+        "--source", str(extracted_path),
+        "--project", str(out_result_path),
+        "--json",
+    ])
+    assert rc == 0
+    cli_report = json.loads(capsys.readouterr().out)
+    assert cli_report["ok"] is True
+    assert cli_report["metrics"]["anchor_corpus_unique_rate"] == 1.0
+    assert cli_report["metrics"]["projected_ok"] is True
+    assert out_result_path.is_file()
+
+    # Secondary independent validation of the projected /app/output/result.json
+    assert vn.main(["--result", str(out_result_path), "--case", str(case_path), "--json"]) == 0
+    sec_report = json.loads(capsys.readouterr().out)
+    assert sec_report["ok"] is True
+    assert sec_report["metrics"]["verification_mode"] == "projected_contract"
+
+    # --project must refuse to write when verification fails
+    bad_rec = copy.deepcopy(rec_single)
+    bad_rec["knowledge_items"][0]["anchor_ids"] = []
+    bad_rec["knowledge_items"][0]["fact_ids"] = []
+    bad_path = tmp_path / "bad_canonical.json"
+    blocked_out = tmp_path / "output" / "blocked_result.json"
+    norm.atomic_write_json(bad_path, bad_rec)
+    assert vn.main(["--result", str(bad_path), "--case", str(case_path), "--project", str(blocked_out), "--json"]) == 1
+    _ = capsys.readouterr()
+    assert not blocked_out.exists()

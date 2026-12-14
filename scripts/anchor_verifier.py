@@ -71,7 +71,7 @@ class SourceTextIndex:
             pages = {str(idx): str(txt) for idx, txt in enumerate(raw, start=1)}
             return pages, "\n".join(pages.values())
         if isinstance(raw, Mapping):
-            if "pages" in raw and len(raw) <= 3:
+            if "pages" in raw and isinstance(raw["pages"], (Mapping, list, str)):
                 return SourceTextIndex._coerce_pages(raw["pages"])
             pages = {str(k): str(v) for k, v in raw.items()}
             return pages, "\n".join(pages.values())
@@ -79,6 +79,25 @@ class SourceTextIndex:
 
     def _load(self, source_corpus: Any) -> None:
         if source_corpus is None:
+            return
+        if isinstance(source_corpus, Sequence) and not isinstance(source_corpus, (str, bytes, bytearray)):
+            if source_corpus and all(isinstance(item, Mapping) and "pages" in item and "source" in item for item in source_corpus):
+                for bundle in source_corpus:
+                    sid = str((bundle.get("source") or {}).get("source_id") or "")
+                    pages, full = self._coerce_pages(bundle["pages"])
+                    if sid:
+                        self._by_source_pages[sid] = pages
+                        self._by_source_full[sid] = full
+                self._default_full = "\n".join(self._by_source_full.values())
+                return
+        if isinstance(source_corpus, Mapping) and "pages" in source_corpus and isinstance(source_corpus.get("source"), Mapping):
+            sid = str(source_corpus["source"].get("source_id") or "")
+            pages, full = self._coerce_pages(source_corpus["pages"])
+            if sid:
+                self._by_source_pages[sid] = pages
+                self._by_source_full[sid] = full
+            self._default_pages = pages
+            self._default_full = full
             return
         if isinstance(source_corpus, Mapping) and "pages" not in source_corpus and any(
             isinstance(v, (Mapping, list, str)) for v in source_corpus.values()

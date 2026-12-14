@@ -15,7 +15,15 @@ from pathlib import Path
 from typing import Any
 
 _HYPHEN_BREAK_RE = re.compile(r"(?<=[A-Za-z])-\s*\n\s*(?=[A-Za-z])")
-_NUMBER_CLEAN_RE = re.compile(r"^[+\-]?(?:\d+(?:\.\d+)?|\.\d+)$")
+_SUPERSCRIPT_RUN_RE = re.compile(r"[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+")
+_SUPERSCRIPT_TRANS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻", "0123456789+-")
+_SCI_MANTISSA_RE = re.compile(
+    r"^([+\-]?(?:\d+(?:\.\d+)?|\.\d+))\s*[×x*]\s*10\s*\^\s*\{?\s*([+\-]?\d+)\s*\}?$",
+    re.IGNORECASE,
+)
+_SCI_POWER10_RE = re.compile(r"^([+\-]?)10\s*\^\s*\{?\s*([+\-]?\d+)\s*\}?$")
+_NUMBER_CLEAN_RE = re.compile(r"^[+\-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+\-]?\d+)?$")
+_MAX_DECIMAL_EXP = 1000
 
 
 @dataclass
@@ -226,23 +234,45 @@ def make_anchor_id(
     return f"anchor:{digest}"
 
 
-def parse_decimal(raw: object) -> Decimal | None:
-    """Parse a lexical numeric string strictly into Decimal, never using binary float."""
-    if isinstance(raw, Decimal):
-        return raw if raw.is_finite() else None
-    if isinstance(raw, bool) or isinstance(raw, float) or raw is None:
-        return None
-    text = unicodedata.normalize("NFKC", str(raw)).strip().replace("\u2212", "-")
+def _normalize_scientific_lexical(raw_text: str) -> str:
+    """Normalize commas, Unicode minus, superscripts, and 10^k scientific forms into Decimal-parseable text."""
+    # Convert Unicode superscript runs before NFKC so 10⁴ becomes 10^4 rather than 104.
+    text = _SUPERSCRIPT_RUN_RE.sub(lambda m: "^" + m.group(0).translate(_SUPERSCRIPT_TRANS), raw_text)
+    text = unicodedata.normalize("NFKC", text).strip().replace("\u2212", "-").replace("\u2013", "-").replace("\u2014", "-")
     text = text.replace(",", "").rstrip("%％").strip()
     if text.startswith("(") and text.endswith(")") and text[1:-1].strip()[:1].isdigit():
         text = "-" + text[1:-1].strip()
+    if match := _SCI_MANTISSA_RE.fullmatch(text):
+        return f"{match.group(1)}e{match.group(2)}"
+    if match := _SCI_POWER10_RE.fullmatch(text):
+        return f"{match.group(1)}1e{match.group(2)}"
+    return text
+
+
+def parse_decimal(raw: object) -> Decimal | None:
+    """Parse a lexical numeric or scientific-notation string strictly into Decimal, never using binary float."""
+    if isinstance(raw, Decimal):
+        if not raw.is_finite():
+            return None
+        exp = raw.as_tuple().exponent
+        if not isinstance(exp, int) or abs(exp) > _MAX_DECIMAL_EXP or abs(raw.adjusted()) > _MAX_DECIMAL_EXP:
+            return None
+        return raw
+    if isinstance(raw, bool) or isinstance(raw, float) or raw is None:
+        return None
+    text = _normalize_scientific_lexical(str(raw))
     if not _NUMBER_CLEAN_RE.fullmatch(text):
         return None
     try:
         val = Decimal(text)
     except InvalidOperation:
         return None
-    return val if val.is_finite() else None
+    if not val.is_finite():
+        return None
+    exp = val.as_tuple().exponent
+    if not isinstance(exp, int) or abs(exp) > _MAX_DECIMAL_EXP or abs(val.adjusted()) > _MAX_DECIMAL_EXP:
+        return None
+    return val
 
 
 def _is_percent_like(lexical: object, unit: str | None) -> bool:
