@@ -6,9 +6,23 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 try:
-    from .normalize import VerificationReport, decimal_interval_compatible, normalize_text, parse_decimal
+    from .normalize import (
+        VerificationReport,
+        decimal_interval_compatible,
+        find_graph_cycles,
+        normalize_text,
+        parse_decimal,
+        term_occurs_in_text,
+    )
 except ImportError:
-    from normalize import VerificationReport, decimal_interval_compatible, normalize_text, parse_decimal
+    from normalize import (
+        VerificationReport,
+        decimal_interval_compatible,
+        find_graph_cycles,
+        normalize_text,
+        parse_decimal,
+        term_occurs_in_text,
+    )
 
 ALLOWED_EVIDENCE_STATES: frozenset[str] = frozenset({
     "SUPPORTED",
@@ -204,6 +218,58 @@ def verify_fact_ledger_and_aliases(
         elif ev_status == "CONTRADICTED" and not aids:
             report.add_error("UNANCHORED_CONTRADICTED_CLAIM", loc, "Fact marked CONTRADICTED requires >= 1 anchor_id.")
 
+    # Validate PaperCard alias_map FIRST so Fact conflict & KnowledgeItem checks are alias-aware
+    ambiguous_surfaces_by_paper: dict[str, set[str]] = {}
+    surface_to_canon_by_paper: dict[str, dict[str, str]] = {}
+    for p_idx, card in enumerate(record.get("paper_cards") or []):
+        if not isinstance(card, Mapping):
+            continue
+        pid = str(card.get("paper_id") or "")
+        aliases = card.get("alias_map") or []
+        surface_targets: dict[str, set[str]] = {}
+        edges: dict[str, set[str]] = {}
+        canon_entries: list[tuple[str, str]] = []
+        for a_idx, al in enumerate(aliases):
+            if not isinstance(al, Mapping):
+                continue
+            a_loc = f"paper_cards[{p_idx}].alias_map[{a_idx}]"
+            for aid in al.get("anchor_ids") or []:
+                if aid not in anchor_map:
+                    report.add_error("DANGLING_REFERENCE", a_loc, f"Alias references unknown anchor_id '{aid}'.")
+            surf = normalize_text(str(al.get("surface") or ""))
+            cform = normalize_text(str(al.get("canonical_form") or ""))
+            cid = normalize_text(str(al.get("canonical_id") or ""))
+            canon_target = cform or cid
+            if surf and cform:
+                edges.setdefault(surf, set()).add(cform)
+            if surf and canon_target:
+                surface_targets.setdefault(surf, set()).add(cid or cform)
+                canon_entries.append((surf, canon_target))
+                if cform:
+                    canon_entries.append((cform, canon_target))
+            if al.get("status") == "ambiguous" and surf:
+                ambiguous_surfaces_by_paper.setdefault(pid, set()).add(surf)
+
+        for cyc in find_graph_cycles(edges):
+            report.add_error(
+                "ALIAS_CYCLE",
+                f"paper_cards[{p_idx}].alias_map",
+                f"Cycle detected in alias_map: {' -> '.join(cyc)}.",
+            )
+
+        for surf, targets in surface_targets.items():
+            if len(targets) > 1:
+                ambiguous_surfaces_by_paper.setdefault(pid, set()).add(surf)
+
+        ambig_set = ambiguous_surfaces_by_paper.get(pid, set())
+        for term, target in canon_entries:
+            if term not in ambig_set:
+                surface_to_canon_by_paper.setdefault(pid, {})[term] = target
+
+    def canonicalize_term(paper_id: str, raw_term: str) -> str:
+        norm_t = normalize_text(raw_term)
+        return surface_to_canon_by_paper.get(paper_id, {}).get(norm_t, norm_t)
+
     # Index KnowledgeItems
     ki_map: dict[str, Mapping[str, Any]] = {}
     for idx, item in enumerate(record.get("knowledge_items") or []):
@@ -218,24 +284,27 @@ def verify_fact_ledger_and_aliases(
         if "CONFLICT_FLAG" in (item.get("flags") or []):
             conflict_flagged_facts.update(str(f) for f in (item.get("fact_ids") or []))
 
-    # Group Facts to detect silent conflict overwrite
+    # Group Facts by both canonical_key and alias-normalized (subject, predicate, qualifiers)
     fact_groups: dict[tuple[str, str], list[tuple[str, Mapping[str, Any]]]] = {}
     for fid, fact in fact_map.items():
         pid = str(fact.get("paper_id") or "")
-        subj = normalize_text(str(fact.get("subject") or ""))
+        subj = canonicalize_term(pid, str(fact.get("subject") or ""))
         pred = normalize_text(str(fact.get("predicate") or ""))
         quals = "|".join(sorted(normalize_text(str(q.get("text", ""))) for q in (fact.get("qualifiers") or []) if isinstance(q, Mapping)))
-        unit = normalize_text(str((fact.get("object") or {}).get("unit") or ""))
-        key = f"{subj}|{pred}|{quals}|{unit}"
-        fact_groups.setdefault((pid, key), []).append((fid, fact))
+        spq_key = f"spq:{subj}|{pred}|{quals}"
+        fact_groups.setdefault((pid, spq_key), []).append((fid, fact))
+        ck = normalize_text(str(fact.get("canonical_key") or ""))
+        if ck:
+            fact_groups.setdefault((pid, f"ck:{ck}"), []).append((fid, fact))
 
     conflict_group_anchors: dict[str, set[str]] = {}
+    reported_conflict_clusters: set[tuple[str, ...]] = set()
     for (_, _), group in fact_groups.items():
         if len(group) < 2:
             continue
         group_anchors = {str(a) for _, f in group for a in (f.get("anchor_ids") or []) if a in anchor_map}
         for fid, _ in group:
-            conflict_group_anchors[fid] = group_anchors
+            conflict_group_anchors.setdefault(fid, set()).update(group_anchors)
 
         first_obj = group[0][1].get("object") or {}
         first_lex = str(first_obj.get("lexical") or "")
@@ -254,8 +323,11 @@ def verify_fact_ledger_and_aliases(
                 has_conflict = True
                 break
         if has_conflict:
-            group_fids = {fid for fid, _ in group}
-            any_flagged = bool(group_fids & conflict_flagged_facts) or any(
+            group_fids = tuple(sorted(fid for fid, _ in group))
+            if group_fids in reported_conflict_clusters:
+                continue
+            reported_conflict_clusters.add(group_fids)
+            any_flagged = bool(set(group_fids) & conflict_flagged_facts) or any(
                 ("CONFLICT_FLAG" in (f.get("flags") or []))
                 or (f.get("evidence_status") in ("CONTRADICTED", "INSUFFICIENT_EVIDENCE"))
                 for _, f in group
@@ -263,8 +335,8 @@ def verify_fact_ledger_and_aliases(
             if not any_flagged:
                 report.add_error(
                     "SILENT_CONFLICT_OVERWRITE",
-                    f"fact_ledger:{sorted(group_fids)}",
-                    f"Conflicting facts {sorted(group_fids)} under same subject/predicate/qualifiers lack CONFLICT_FLAG.",
+                    f"fact_ledger:{list(group_fids)}",
+                    f"Conflicting facts {list(group_fids)} under same canonical key/subject-predicate-qualifiers lack CONFLICT_FLAG.",
                     suggested_action="DISCLOSE_UNCERTAINTY",
                 )
 
@@ -276,50 +348,6 @@ def verify_fact_ledger_and_aliases(
             total_aids = set(str(a) for a in (fact.get("anchor_ids") or []) if a in anchor_map) | conflict_group_anchors.get(fid, set())
             if len(total_aids) < 2:
                 report.add_error("INVALID_CONFLICT_RECORD", f"fact:{fid}", "CONFLICT_FLAG fact requires >= 2 distinct anchors across conflict pair.")
-
-    # Validate PaperCard alias_map hygiene (cycles, ambiguous auto-merge)
-    ambiguous_surfaces_by_paper: dict[str, set[str]] = {}
-    surface_to_canon_by_paper: dict[str, dict[str, str]] = {}
-    for p_idx, card in enumerate(record.get("paper_cards") or []):
-        if not isinstance(card, Mapping):
-            continue
-        pid = str(card.get("paper_id") or "")
-        aliases = card.get("alias_map") or []
-        surface_targets: dict[str, set[str]] = {}
-        edges: dict[str, set[str]] = {}
-        for a_idx, al in enumerate(aliases):
-            if not isinstance(al, Mapping):
-                continue
-            a_loc = f"paper_cards[{p_idx}].alias_map[{a_idx}]"
-            for aid in al.get("anchor_ids") or []:
-                if aid not in anchor_map:
-                    report.add_error("DANGLING_REFERENCE", a_loc, f"Alias references unknown anchor_id '{aid}'.")
-            surf = normalize_text(str(al.get("surface") or ""))
-            cform = normalize_text(str(al.get("canonical_form") or ""))
-            cid = str(al.get("canonical_id") or "")
-            if surf and cform:
-                edges.setdefault(surf, set()).add(cform)
-                surface_targets.setdefault(surf, set()).add(cid or cform)
-                surface_to_canon_by_paper.setdefault(pid, {})[surf] = cid or cform
-            if al.get("status") == "ambiguous" and surf:
-                ambiguous_surfaces_by_paper.setdefault(pid, set()).add(surf)
-
-        # Detect alias cycles (A -> B -> A)
-        for start in edges:
-            stack = list(edges.get(start, set()))
-            visited: set[str] = set()
-            while stack:
-                node = stack.pop()
-                if node == start:
-                    report.add_error("ALIAS_CYCLE", f"paper_cards[{p_idx}].alias_map", f"Cycle detected in alias_map involving '{start}'.")
-                    break
-                if node not in visited:
-                    visited.add(node)
-                    stack.extend(edges.get(node, set()))
-
-        for surf, targets in surface_targets.items():
-            if len(targets) > 1:
-                ambiguous_surfaces_by_paper.setdefault(pid, set()).add(surf)
 
     # Validate KnowledgeItems: references, 4-state policy, duplicate suppression, ambiguous alias protection
     seen_ki_sigs: dict[tuple[Any, ...], str] = {}
@@ -401,12 +429,12 @@ def verify_fact_ledger_and_aliases(
             if len(resolved_aids) < 2:
                 report.add_error("INVALID_CONFLICT_RECORD", loc, "CONFLICT_FLAG KnowledgeItem requires >= 2 distinct anchors.")
 
-        # Ambiguous alias check: if original/zh text uses an ambiguous surface without AMBIGUOUS_ALIAS flag
+        # Ambiguous alias check: boundary-safe detection across punctuation/parentheses/CJK adjacency
         ambig_surfaces = ambiguous_surfaces_by_paper.get(pid, set())
         if ambig_surfaces and "AMBIGUOUS_ALIAS" not in flags:
-            joined_txt = normalize_text(f"{item.get('statement_zh', '')} {item.get('statement_original') or ''}")
+            joined_txt = f"{item.get('statement_zh', '')} {item.get('statement_original') or ''}"
             for amb in ambig_surfaces:
-                if amb and f" {amb} " in f" {joined_txt} ":
+                if term_occurs_in_text(amb, joined_txt):
                     report.add_error(
                         "AMBIGUOUS_ALIAS_UNFLAGGED",
                         loc,
@@ -414,15 +442,32 @@ def verify_fact_ledger_and_aliases(
                         suggested_action="DISCLOSE_UNCERTAINTY",
                     )
 
-        # Duplicate KnowledgeItem detection on same paper & facts/qualifiers
+        # Semantic-key duplicate KnowledgeItem detection (catches identical canonical claims even across distinct fact_ids)
         if fids and "CONFLICT_FLAG" not in flags and not has_dup_rel:
+            fact_sigs: list[tuple[Any, ...]] = []
+            for fid in fids:
+                fobj = fact_map.get(fid)
+                if not fobj:
+                    continue
+                fobj_quals = tuple(
+                    sorted(normalize_text(str(q.get("text", ""))) for q in (fobj.get("qualifiers") or []) if isinstance(q, Mapping))
+                )
+                fobj_val = normalize_text(str((fobj.get("object") or {}).get("lexical") or ""))
+                fobj_unit = normalize_text(str((fobj.get("object") or {}).get("unit") or ""))
+                fact_sigs.append((
+                    canonicalize_term(pid, str(fobj.get("subject") or "")),
+                    normalize_text(str(fobj.get("predicate") or "")),
+                    fobj_val,
+                    fobj_unit,
+                    fobj_quals,
+                ))
             quals_sig = tuple(sorted(normalize_text(str(q.get("text", ""))) for q in (item.get("qualifiers") or []) if isinstance(q, Mapping)))
-            sig = (pid, tuple(sorted(fids)), tuple(sorted(str(e) for e in (item.get("entity_ids") or []))), quals_sig)
+            sig = (pid, tuple(sorted(fact_sigs)), tuple(sorted(str(e) for e in (item.get("entity_ids") or []))), quals_sig)
             if sig in seen_ki_sigs:
                 report.add_error(
                     "DUPLICATE_KNOWLEDGE_ITEM",
                     loc,
-                    f"KnowledgeItem '{iid}' duplicates '{seen_ki_sigs[sig]}' over identical fact_ids/entities/qualifiers without merging or DUPLICATE_CANDIDATE.",
+                    f"KnowledgeItem '{iid}' duplicates '{seen_ki_sigs[sig]}' over identical canonical fact content/entities/qualifiers without merging or DUPLICATE_CANDIDATE.",
                     suggested_action="MERGE_CANDIDATE",
                 )
             else:

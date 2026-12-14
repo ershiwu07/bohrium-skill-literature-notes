@@ -254,6 +254,11 @@ def project_to_contract(canonical_record: Mapping[str, Any], case_data: Mapping[
     return projected
 
 
+def is_canonical_record(data: Mapping[str, Any]) -> bool:
+    """Distinguish canonical Schema 1.0.0 records from projected Harbor output_contract payloads."""
+    return "schema_version" in data or {"fact_ledger", "paper_cards", "contract_mapping"} <= set(data.keys())
+
+
 def verify_output_contract(
     result_data: Mapping[str, Any],
     case_data: Mapping[str, Any] | None,
@@ -301,8 +306,9 @@ def verify_output_contract(
                 f"Recorded contract sha256 {recorded_sha} != actual {expected_sha}.",
             )
 
+    target_doc = project_to_contract(result_data, case_data) if is_canonical_record(result_data) else result_data
     for target_ptr, expected_t in _extract_contract_required_paths(contract):
-        exists, val = _get_json_pointer(result_data, target_ptr)
+        exists, val = _get_json_pointer(target_doc, target_ptr)
         if not exists:
             report.add_error("CONTRACT_MISSING_FIELD", target_ptr, f"Missing required output_contract field '{target_ptr}'.")
         elif expected_t and not _matches_json_type(val, expected_t):

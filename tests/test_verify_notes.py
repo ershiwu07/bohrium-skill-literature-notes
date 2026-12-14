@@ -356,3 +356,230 @@ def test_cli_end_to_end(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     assert vn.main(["--result", str(ex_path), "--case", str(case_path), "--json"]) == 0
     res_json = json.loads(capsys.readouterr().out)
     assert res_json["ok"] is True
+
+
+def test_cross_domain_catalysis_alias_conflict_and_condition_transfer() -> None:
+    """Mechanism transfer: chemistry catalysis alias-masked conflict and arbitrary domain conditions work without hardcoding."""
+    rec = _load_example()
+    rec["paper_cards"] = [rec["paper_cards"][0]]
+    card = rec["paper_cards"][0]
+    card["paper_id"] = "paper:chem:catz"
+    card["document_type"] = {"primary": "IMRAD_EXPERIMENT", "confidence": 0.9, "signals": ["reaction yield"], "fallback_used": False}
+    card["native_sections"] = [
+        {
+            "section_id": "sec:chem:res",
+            "heading_original": "Catalytic Yield",
+            "level": 1,
+            "order": 0,
+            "parent_id": None,
+            "section_path": ["Catalytic Yield"],
+            "anchor_ids": ["anchor:chem:p2", "anchor:chem:p5"],
+            "argument_roles": [{"role": "RESULT", "confidence": 0.9, "anchor_ids": ["anchor:chem:p2"]}],
+        }
+    ]
+    card["alias_map"] = [
+        {
+            "alias_id": "alias:catz",
+            "surface": "Cat-Z",
+            "canonical_id": "concept:cat_z",
+            "canonical_form": "Catalyst Z",
+            "scope": "paper_local",
+            "status": "explicit",
+            "anchor_ids": ["anchor:chem:p2"],
+        }
+    ]
+    rec["anchors"] = [
+        {
+            "anchor_id": "anchor:chem:p2",
+            "source_id": "src:transformer",
+            "section_path": ["Catalytic Yield"],
+            "paragraph_index": 0,
+            "physical_page": 2,
+            "printed_page": "2",
+            "bbox": None,
+            "figure_label": None,
+            "table_ref": None,
+            "equation_label": None,
+            "char_start": None,
+            "char_end": None,
+            "offset_unit": "unicode_codepoint",
+            "text_version_sha256": None,
+            "excerpt": "Catalyst Z achieved 82.0% yield only when T <= 300K.",
+            "excerpt_normalized": "catalyst z achieved 82.0% yield only when t <= 300k.",
+            "extraction_confidence": None,
+            "anchor_status": "unique",
+        },
+        {
+            "anchor_id": "anchor:chem:p5",
+            "source_id": "src:transformer",
+            "section_path": ["Catalytic Yield"],
+            "paragraph_index": 1,
+            "physical_page": 5,
+            "printed_page": "5",
+            "bbox": None,
+            "figure_label": None,
+            "table_ref": None,
+            "equation_label": None,
+            "char_start": None,
+            "char_end": None,
+            "offset_unit": "unicode_codepoint",
+            "text_version_sha256": None,
+            "excerpt": "Appendix notes Cat-Z gave 64.0% yield when T <= 300K.",
+            "excerpt_normalized": "appendix notes cat-z gave 64.0% yield when t <= 300k.",
+            "extraction_confidence": None,
+            "anchor_status": "unique",
+        },
+    ]
+    rec["fact_ledger"] = [
+        {
+            "fact_id": "fact:chem:1",
+            "paper_id": "paper:chem:catz",
+            "canonical_key": "chem|yield|sec2",
+            "subject": "Catalyst Z",
+            "predicate": "reaction_yield",
+            "object": {"lexical": "82.0%", "unit": "%"},
+            "qualifiers": [{"type": "PARAMETER", "text": "T <= 300K", "anchor_ids": ["anchor:chem:p2"]}],
+            "anchor_ids": ["anchor:chem:p2"],
+            "evidence_status": "SUPPORTED",
+            "review": _review_pending(),
+            "flags": [],
+        },
+        {
+            "fact_id": "fact:chem:2",
+            "paper_id": "paper:chem:catz",
+            "canonical_key": "chem|yield|appendix",
+            "subject": "Cat-Z",
+            "predicate": "reaction_yield",
+            "object": {"lexical": "64.0", "unit": None},
+            "qualifiers": [{"type": "PARAMETER", "text": "T <= 300K", "anchor_ids": ["anchor:chem:p5"]}],
+            "anchor_ids": ["anchor:chem:p5"],
+            "evidence_status": "SUPPORTED",
+            "review": _review_pending(),
+            "flags": [],
+        },
+    ]
+    rec["knowledge_items"] = [
+        {
+            "item_id": "ki:chem:1",
+            "paper_id": "paper:chem:catz",
+            "section_ids": ["sec:chem:res"],
+            "statement_zh": "仅在温度<=300K条件下，Catalyst Z 产率为 82.0%。",
+            "statement_original": "Catalyst Z achieved 82.0% yield only when T <= 300K.",
+            "topic_tags": ["catalysis"],
+            "method_tags": [],
+            "entity_ids": ["concept:cat_z"],
+            "evidence_type": "DIRECT_EXPERIMENT",
+            "argument_roles": ["RESULT"],
+            "fact_ids": ["fact:chem:1"],
+            "anchor_ids": ["anchor:chem:p2"],
+            "qualifiers": [{"type": "PARAMETER", "text": "温度 <= 300K", "anchor_ids": ["anchor:chem:p2"]}],
+            "evidence_status": "SUPPORTED",
+            "review": _review_pending(),
+            "uncertainty_ids": [],
+            "flags": [],
+            "relations": [],
+        }
+    ]
+    card["comparison"]["core_findings"] = [
+        {"text": "仅在温度<=300K条件下，Catalyst Z 产率为 82.0%。", "knowledge_item_ids": ["ki:chem:1"], "review": _review_pending()}
+    ]
+    card["comparison"]["research_question"] = []
+    card["comparison"]["core_contributions"] = []
+
+    # Alias-masked conflict across distinct canonical_keys and unit/% mismatch must be caught!
+    rep_conflict = vn.verify_notes_bundle(rec)
+    assert "SILENT_CONFLICT_OVERWRITE" in {e.code for e in rep_conflict.blocking_errors}
+
+    # Resolving to single fact verifies cross-lingual condition preservation passes without domain keywords
+    rec["fact_ledger"] = [rec["fact_ledger"][0]]
+    rep_ok = vn.verify_notes_bundle(rec)
+    assert rep_ok.ok, rep_ok.blocking_errors
+
+
+def test_unconditioned_definitional_fact_allows_universal_statement() -> None:
+    """Zero-FP control: universal phrasing on an unconditioned Fact (qualifiers=[]) must pass cleanly."""
+    rec = _load_example()
+    rec["paper_cards"][0]["comparison"]["core_findings"] = [
+        {
+            "text": "Transformer 架构完全基于注意力机制，始终不使用循环或卷积。",
+            "knowledge_item_ids": ["ki:transformer:architecture"],
+            "review": _review_pending(),
+        }
+    ]
+    report = vn.verify_notes_bundle(rec)
+    assert report.ok, report.blocking_errors
+    assert not report.risks
+
+
+def test_ambiguous_alias_punctuation_and_cjk_adjacency() -> None:
+    """Ambiguous aliases adjacent to CJK characters or punctuation must be caught without matching substrings."""
+    assert norm.term_occurs_in_text("NTK", "在(NTK), 或NTK收敛中") is True
+    assert norm.term_occurs_in_text("NTK", "unintended intk token") is False
+
+    rec = _load_example()
+    rec["paper_cards"][1]["alias_map"][0]["status"] = "ambiguous"
+    rec["knowledge_items"][1]["statement_zh"] = "在无限宽度极限下，NTK收敛到显式极限核。"
+    rec["knowledge_items"][1]["statement_original"] = "In the infinite-width limit, (NTK) converges."
+    report = vn.verify_notes_bundle(rec)
+    assert "AMBIGUOUS_ALIAS_UNFLAGGED" in {e.code for e in report.blocking_errors}
+
+
+def test_multihop_table_continuation_cycle() -> None:
+    """Multi-hop table_ref continuation cycle (Table 3a -> Table 3b -> Table 3a) must be caught."""
+    rec = _load_example()
+    anc_a = copy.deepcopy(rec["anchors"][0])
+    anc_a["anchor_id"] = "anchor:tbl:a"
+    anc_a["table_ref"] = {"table_id": "Table 3a", "row_keys": ["r1"], "column_keys": ["c1"], "continuation_of": "Table 3b"}
+    anc_b = copy.deepcopy(rec["anchors"][0])
+    anc_b["anchor_id"] = "anchor:tbl:b"
+    anc_b["table_ref"] = {"table_id": "Table 3b", "row_keys": ["r2"], "column_keys": ["c1"], "continuation_of": "Table 3a"}
+    rec["anchors"].extend([anc_a, anc_b])
+    report = vn.verify_notes_bundle(rec)
+    assert "TABLE_CONTINUATION_CYCLE" in {e.code for e in report.blocking_errors}
+
+
+def test_cross_section_duplicate_knowledge_item_via_distinct_facts() -> None:
+    """Two distinct fact_ids expressing identical canonical content split into 2 KnowledgeItems must be flagged."""
+    rec = _load_example()
+    f_dup = copy.deepcopy(rec["fact_ledger"][0])
+    f_dup["fact_id"] = "fact:transformer:architecture:sec3"
+    rec["fact_ledger"].append(f_dup)
+    ki_dup = copy.deepcopy(rec["knowledge_items"][0])
+    ki_dup["item_id"] = "ki:transformer:architecture:dup"
+    ki_dup["fact_ids"] = ["fact:transformer:architecture:sec3"]
+    rec["knowledge_items"].append(ki_dup)
+    report = vn.verify_notes_bundle(rec)
+    assert "DUPLICATE_KNOWLEDGE_ITEM" in {e.code for e in report.blocking_errors}
+
+
+def test_arbitrary_custom_harbor_contract_projection_and_projected_mode() -> None:
+    """Arbitrary Harbor output_contract must be checked via projection round-trip AND directly in projected mode."""
+    rec = _load_example()
+    custom_case = {
+        "case_id": "demo:cross-paper",
+        "output_contract": {
+            "type": "object",
+            "required": ["case_id", "executive_brief", "study_table"],
+            "properties": {
+                "case_id": {"type": "string"},
+                "executive_brief": {"type": "array"},
+                "study_table": {"type": "array"},
+            },
+        },
+    }
+    # Without mapping executive_brief / study_table, canonical round-trip check must catch missing fields!
+    rep_unmapped = vn.verify_notes_bundle(rec, case_data=custom_case)
+    assert "CONTRACT_MISSING_FIELD" in {e.code for e in rep_unmapped.blocking_errors}
+
+    # With proper field_maps, canonical record passes and projected Harbor result.json passes directly!
+    rec["contract_mapping"]["field_maps"] = [
+        {"source_path": "/knowledge_items", "target_path": "/executive_brief", "required": True, "preserve_null": True},
+        {"source_path": "/paper_cards", "target_path": "/study_table", "required": True, "preserve_null": True},
+    ]
+    rep_canon_ok = vn.verify_notes_bundle(rec, case_data=custom_case)
+    assert rep_canon_ok.ok, rep_canon_ok.blocking_errors
+
+    projected_result = cv.project_to_contract(rec, custom_case)
+    rep_proj_ok = vn.verify_notes_bundle(projected_result, case_data=custom_case)
+    assert rep_proj_ok.ok, rep_proj_ok.blocking_errors
+    assert rep_proj_ok.metrics["verification_mode"] == "projected_contract"

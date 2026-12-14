@@ -10,6 +10,7 @@ try:
     from .normalize import (
         VerificationReport,
         compact_match_text,
+        find_graph_cycles,
         normalize_text,
         slice_codepoints,
     )
@@ -17,6 +18,7 @@ except ImportError:
     from normalize import (
         VerificationReport,
         compact_match_text,
+        find_graph_cycles,
         normalize_text,
         slice_codepoints,
     )
@@ -250,20 +252,36 @@ def verify_anchors(
                         "Anchor marked 'unique' matched multiple locations in source text; refine page or span.",
                     )
 
-    # Validate table continuation_of references (no dangling/cyclic chains within same source)
+    # Validate table continuation_of references (supports multi-hop cycle detection per source)
     table_ids_by_source: dict[str, set[str]] = {}
+    continuation_edges_by_source: dict[str, dict[str, set[str]]] = {}
     for anc in anchor_map.values():
         tref = anc.get("table_ref")
         if isinstance(tref, Mapping) and tref.get("table_id"):
-            table_ids_by_source.setdefault(str(anc.get("source_id")), set()).add(str(tref["table_id"]))
+            sid = str(anc.get("source_id"))
+            tid = str(tref["table_id"])
+            table_ids_by_source.setdefault(sid, set()).add(tid)
+            if tref.get("continuation_of"):
+                continuation_edges_by_source.setdefault(sid, {}).setdefault(tid, set()).add(str(tref["continuation_of"]))
+
+    reported_cycles: set[tuple[str, tuple[str, ...]]] = set()
+    for sid, edges in continuation_edges_by_source.items():
+        for cyc in find_graph_cycles(edges):
+            key = (sid, tuple(cyc))
+            if key not in reported_cycles:
+                reported_cycles.add(key)
+                report.add_error(
+                    "TABLE_CONTINUATION_CYCLE",
+                    f"source:{sid}",
+                    f"Cycle detected in table_ref.continuation_of chain: {' -> '.join(cyc)}.",
+                )
+
     for aid, anc in anchor_map.items():
         tref = anc.get("table_ref")
         if isinstance(tref, Mapping) and tref.get("continuation_of"):
             parent_tbl = str(tref["continuation_of"])
-            tid = str(tref.get("table_id") or "")
-            if parent_tbl == tid:
-                report.add_error("TABLE_CONTINUATION_CYCLE", f"anchor:{aid}", f"Table '{tid}' cannot continue itself.")
-            elif parent_tbl not in table_ids_by_source.get(str(anc.get("source_id")), set()):
+            sid = str(anc.get("source_id"))
+            if parent_tbl not in table_ids_by_source.get(sid, set()):
                 report.add_warning("MISSING_PARENT_TABLE", f"anchor:{aid}", f"continuation_of='{parent_tbl}' not seen in anchors.")
 
     report.metrics["anchor_count"] = len(anchor_map)

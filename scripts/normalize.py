@@ -8,6 +8,7 @@ import os
 import re
 import tempfile
 import unicodedata
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -132,6 +133,51 @@ def normalize_text(text: str) -> str:
 def compact_match_text(text: str) -> str:
     """Collapse all whitespace after NFKC normalization for PDF/CJK column-spacing resilience."""
     return re.sub(r"\s+", "", normalize_text(text))
+
+
+def term_occurs_in_text(term: str, text: str) -> bool:
+    """Check whether term appears in text as a distinct token (ASCII boundaries) or normalized phrase."""
+    norm_term = normalize_text(term)
+    norm_text = normalize_text(text)
+    if not norm_term or not norm_text:
+        return False
+    if norm_term.isascii() and any(ch.isalnum() for ch in norm_term):
+        pattern = r"(?<![a-z0-9])" + re.escape(norm_term) + r"(?![a-z0-9])"
+        return bool(re.search(pattern, norm_text))
+    return norm_term in norm_text
+
+
+def find_graph_cycles(edges: Mapping[str, Iterable[str]]) -> list[list[str]]:
+    """Return directed cycles in a graph using deterministic DFS (supports 1-hop and k-hop cycles)."""
+    state: dict[str, int] = {}  # 0=unvisited, 1=visiting, 2=done
+    path: list[str] = []
+    cycles: list[list[str]] = []
+    seen_cycles: set[tuple[str, ...]] = set()
+
+    def dfs(node: str) -> None:
+        state[node] = 1
+        path.append(node)
+        for nxt in sorted(edges.get(node, ())):
+            nxt_state = state.get(nxt, 0)
+            if nxt_state == 1:
+                idx = path.index(nxt)
+                cyc = [*path[idx:], nxt]
+                # Canonicalize rotation for deduplication
+                core = cyc[:-1]
+                min_pos = min(range(len(core)), key=lambda i: core[i])
+                canon = tuple(core[min_pos:] + core[:min_pos])
+                if canon not in seen_cycles:
+                    seen_cycles.add(canon)
+                    cycles.append(cyc)
+            elif nxt_state == 0:
+                dfs(nxt)
+        path.pop()
+        state[node] = 2
+
+    for start in sorted(edges):
+        if state.get(start, 0) == 0:
+            dfs(start)
+    return cycles
 
 
 def slice_codepoints(text: str, char_start: int, char_end: int) -> str:

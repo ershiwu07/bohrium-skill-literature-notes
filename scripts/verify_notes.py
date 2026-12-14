@@ -21,7 +21,7 @@ from typing import Any
 try:
     from .anchor_verifier import SourceTextIndex, verify_anchors
     from .budget import verify_run_budget
-    from .contract_validator import validate_canonical_schema, verify_output_contract
+    from .contract_validator import is_canonical_record, validate_canonical_schema, verify_output_contract
     from .fact_ledger import (
         build_sentence_whitelists,
         verify_fact_ledger_and_aliases,
@@ -34,7 +34,7 @@ try:
 except ImportError:
     from anchor_verifier import SourceTextIndex, verify_anchors
     from budget import verify_run_budget
-    from contract_validator import validate_canonical_schema, verify_output_contract
+    from contract_validator import is_canonical_record, validate_canonical_schema, verify_output_contract
     from fact_ledger import (
         build_sentence_whitelists,
         verify_fact_ledger_and_aliases,
@@ -98,6 +98,14 @@ def verify_notes_bundle(
 
     # 1. Dynamic output_contract & case_id check (works on canonical or projected payloads)
     verify_output_contract(result_data, case_data, report)
+
+    # Projected Harbor result.json mode: skip canonical internal-schema enforcement when case_data is supplied
+    if case_data is not None and not is_canonical_record(result_data):
+        report.metrics["verification_mode"] = "projected_contract"
+        report.human_review_required = _human_review_checklist()
+        return report
+
+    report.metrics["verification_mode"] = "canonical_full"
 
     # 2. Canonical JSON Schema validation
     validate_canonical_schema(result_data, report, schema_path=schema_path)

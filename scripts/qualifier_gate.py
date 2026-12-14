@@ -12,20 +12,23 @@ try:
 except ImportError:
     from normalize import VerificationReport, compact_match_text, normalize_text
 
-_CONDITIONAL_MARKER_RE = re.compile(
-    r"(?:\bonly\s+(?:when|if|under|for|in)\b|\bunless\b|\bexcept\b|\bunder\s+the\s+(?:assumption|condition|limit)\b|"
-    r"\bin\s+the\s+infinite-width\s+limit\b|\bassuming\b|\bconditional\s+on\b|\blimited\s+to\b|"
-    r"\bprovided\s+that\b|\bfails?\s+(?:when|if|to)\b|\bno\s+(?:statistically\s+)?significant\b|"
-    r"\bmay\s+not\b|\btrade-?off\b|\bsubject\s+to\b|\bwithin\b|\breceiving\b|\bsubgroup\b|"
-    r"仅当|仅在|只有在|前提是|假设|极限下|限定于|受限于|除非|除了|在[^。；]{1,28}(?:条件下|极限下|范围内|组中)|"
-    r"无显著差异|未见显著|未见获益|不适用于|失效|代价是|权衡)",
+# Purely grammatical, domain-neutral scope/condition and universal quantifier markers.
+_CONDITIONAL_SCOPE_RE = re.compile(
+    r"(?:\bonly\s+(?:when|if|under|for|in|within|among)\b|\bwhen\b|\bif\b|\bunless\b|\bexcept\b|\bassuming\b|"
+    r"\bprovided\s+that\b|\bconditional\s+on\b|"
+    r"\bunder\s+(?:the\s+)?(?:condition|assumption|limit|constraint|regime|threshold|setting|protocol)s?\b|"
+    r"\blimited\s+to\b|\brestricted\s+to\b|\bsubject\s+to\b|\bfails?\s+(?:when|if|to)\b|"
+    r"\bno\s+(?:statistically\s+)?significant\b|\bmay\s+not\b|\btrade-?off\b|"
+    r"仅当|仅在|只有在|当且仅当|前提|假设|除非|除了|限定|受限于|"
+    r"在[^。；，]{1,24}(?:条件下|前提下|情况下|范围内|极限下|假设下|阈值下|亚组中|人群中|样本中|阶段内)|"
+    r"当[^。；，]{1,24}时|无显著|未见显著|未见|不适用|失效|代价|权衡)",
     re.IGNORECASE,
 )
 
-_UNIVERSAL_OVERGEN_RE = re.compile(
-    r"(?:\balways\b|\bin\s+all\s+cases\b|\ball\s+hospitalized\b|\buniversally\b|\bunconditionally\b|"
-    r"\bproves\s+that\b|\bcompletely\s+eliminates\b|\bguarantees\b|"
-    r"始终|所有住院|在所有情况下|普遍成立|无条件|彻底解决|完全有效|绝对证明)",
+_UNIVERSAL_QUANTIFIER_RE = re.compile(
+    r"(?:\balways\b|\ball\b|\bevery\b|\buniversally\b|\bunconditionally\b|"
+    r"\bin\s+all\s+cases\b|\bfor\s+all\b|\bguarantees?\b|\bcompletely\s+eliminates?\b|"
+    r"始终|所有|全部|任何|普遍|无条件|一律|完全有效|彻底解决)",
     re.IGNORECASE,
 )
 
@@ -52,23 +55,39 @@ def _qualifier_present_in_text(qual_text: str, text_pool: str) -> bool:
     return bool(q_tokens) and (len(q_tokens & t_tokens) / len(q_tokens) >= 0.5)
 
 
+def _structured_qualifier_matched(expected: Mapping[str, Any], item_quals: Sequence[Any]) -> bool:
+    """Match structured qualifiers across languages via (type, shared anchor_ids) or text overlap."""
+    eq_type = expected.get("type")
+    eq_anchors = {str(a) for a in (expected.get("anchor_ids") or []) if a}
+    eq_text = str(expected.get("text") or "")
+    for iq in item_quals:
+        if not isinstance(iq, Mapping):
+            continue
+        iq_anchors = {str(a) for a in (iq.get("anchor_ids") or []) if a}
+        if eq_type and iq.get("type") == eq_type and (eq_anchors & iq_anchors):
+            return True
+        if eq_text and _qualifier_present_in_text(eq_text, str(iq.get("text") or "")):
+            return True
+    return False
+
+
 def qualifier_gate(
     expected_qualifiers: Sequence[Mapping[str, Any]],
     item: Mapping[str, Any],
 ) -> QualifierRisk:
-    """Compare source Fact qualifiers against a KnowledgeItem's qualifiers and bilingual text."""
+    """Compare source Fact qualifiers against a KnowledgeItem's structured qualifiers and bilingual text."""
     iid = str(item.get("item_id") or "")
     item_quals = item.get("qualifiers") or []
-    item_qual_texts = [str(q.get("text") or "") for q in item_quals if isinstance(q, Mapping)]
     text_pool = " ".join([
         str(item.get("statement_zh") or ""),
         str(item.get("statement_original") or ""),
-        *item_qual_texts,
     ])
     missing: list[str] = []
     for eq in expected_qualifiers:
         q_txt = str(eq.get("text") or "").strip()
         if not q_txt:
+            continue
+        if _structured_qualifier_matched(eq, item_quals):
             continue
         if not _qualifier_present_in_text(q_txt, text_pool):
             missing.append(q_txt)
@@ -167,8 +186,8 @@ def verify_qualifiers_and_limitations(
             if linked_quals:
                 checked_quals += 1
                 all_missing = all(not _qualifier_present_in_text(q, f_text) for q in linked_quals)
-                has_cond_cue = bool(_CONDITIONAL_MARKER_RE.search(f_text))
-                has_overgen = bool(_UNIVERSAL_OVERGEN_RE.search(f_text))
+                has_cond_cue = bool(_CONDITIONAL_SCOPE_RE.search(f_text))
+                has_overgen = bool(_UNIVERSAL_QUANTIFIER_RE.search(f_text))
                 if all_missing and has_overgen and not has_cond_cue:
                     report.add_error(
                         "SUMMARY_QUALIFIER_DROPPED",

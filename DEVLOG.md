@@ -25,3 +25,14 @@
   - `SKILL.md` 与 `SUBMISSION.md`：同步 v2 14–29 请求预算流水线、六类异常处置矩阵、隔离白名单与 `machine_status`/`semantic_status` 诚实边界。
   - `tests/`：新增 `tests/test_adversarial_cases.py`（合成对抗测例 `ADV-01`–`ADV-05`）并重写 `tests/test_verify_notes.py`（覆盖 9 类非法 fixture、Schema 1.0.0、严格 JSON、预算/偏移/bbox/续表/循环、动态契约投影与 preflight）。
 - 本地验证：`pytest -v`（21 passed）、`verify_notes.py --result references/paper_knowledge.example.json --json`（`ok: true`）与 `verify_notes.py --preflight .`（`PASS`, 23 files）均通过；待完成真实公开论文 Baseline vs Skill 配对实验后推送 GitHub 与执行 `playground submit --dry-run`。
+
+## 2026-12-14｜完成 v2.1 宏观机制泛化与跨领域验证重构
+- 依据全局「从个案发现问题、从机制解决一类问题」原则清理全部事例特判并泛化底层共享机制：
+  - `scripts/normalize.py`：新增通用有向图环检测 `find_graph_cycles` 与标点/中英邻接边界安全的 `term_occurs_in_text`。
+  - `scripts/qualifier_gate.py`：移除与具体样本耦合的措辞（如 `infinite-width`、`all hospitalized`、`极限下` 等），改为结构化 `(type, anchor_ids)` 传播校验 + 纯语法级量词/条件作用域对比；无条件 `Fact` 允许使用全称表述，零误杀。
+  - `scripts/structure_mapper.py`：移除样本词，改为按标题与正文分离线索计分，共用 `find_graph_cycles` 检测 `parent_id` 环。
+  - `scripts/anchor_verifier.py`：共用 `find_graph_cycles` 检测任意跳数 `table_ref.continuation_of` 循环。
+  - `scripts/fact_ledger.py`：先建 `alias_map` 再对 `Fact` 按 `canonical_key` 与别名归一化 `(subject, predicate, qualifiers)` 检测冲突（跨单位/百分比混用由 `decimal_interval_compatible` 统一拦截），并用 `term_occurs_in_text` 与语义键防同义重复 `KnowledgeItem`。
+  - `scripts/contract_validator.py` & `scripts/verify_notes.py`：对 Canonical 记录通过 `project_to_contract` 做真实动态 `output_contract` 往返校验，并支持对已投影 Harbor `/app/output/result.json` 做独立契约校验（`projected_contract` 模式）。
+  - `tests/test_verify_notes.py`：新增催化化学别名掩盖冲突与条件迁移、无条件定义零误杀、标点/中文邻接歧义别名、多跳续表环、跨章节语义重复条目、任意自定义 Harbor 契约投影往返等 6 项泛化与反例测试。
+- 本地验证：`pytest -v`（27 passed）、`verify_notes.py --result references/paper_knowledge.example.json --json`（`ok: true`）与 `verify_notes.py --preflight .`（`PASS`, `file_count=23`）均通过（暂不 `git push` 与 `playground submit`）。

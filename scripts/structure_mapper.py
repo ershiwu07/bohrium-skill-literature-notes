@@ -7,9 +7,9 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 try:
-    from .normalize import VerificationReport, normalize_text
+    from .normalize import VerificationReport, find_graph_cycles, normalize_text
 except ImportError:
-    from normalize import VerificationReport, normalize_text
+    from normalize import VerificationReport, find_graph_cycles, normalize_text
 
 ALLOWED_DOCUMENT_TYPES: frozenset[str] = frozenset({
     "IMRAD_EXPERIMENT",
@@ -59,41 +59,71 @@ ALLOWED_ARGUMENT_ROLES: frozenset[str] = frozenset({
 })
 
 
+_GENRE_HEADING_CUES: dict[str, tuple[re.Pattern[str], ...]] = {
+    "IMRAD_EXPERIMENT": (
+        re.compile(r"\b(?:materials?\s+and\s+methods?|study\s+design|participants?|patients?|subjects?)\b|材料与方法|实验设计|受试者"),
+        re.compile(r"\b(?:statistical\s+analysis|clinical\s+outcomes?|endpoints?|interventions?)\b|统计分析|临床结局|干预"),
+    ),
+    "CS_ML_METHOD_ABLATION": (
+        re.compile(r"\b(?:ablation(?:\s+stud(?:y|ies))?|component\s+analysis)\b|消融实验|消融分析"),
+        re.compile(r"\b(?:model\s+architecture|experimental\s+setup|hyperparameters?|baselines?)\b|模型架构|实验设置|基线"),
+    ),
+    "THEORY_DERIVATION": (
+        re.compile(r"\b(?:theorems?|lemmas?|corollar(?:y|ies)|propositions?|proofs?)\b|定理|引理|推论|证明"),
+        re.compile(r"\b(?:assumptions?|axioms?|preliminaries|notation|counterexamples?)\b|公理|假设|预备知识|反例"),
+    ),
+    "SYSTEMATIC_REVIEW_SURVEY": (
+        re.compile(r"\b(?:search\s+strategy|eligibility(?:\s+criteria)?|inclusion\s+and\s+exclusion|prisma)\b|检索策略|纳入与排除"),
+        re.compile(r"\b(?:taxonomy|heterogeneity|quality\s+assessment|synthesis)\b|分类体系|异质性|质量评价"),
+    ),
+}
+
+_GENRE_BODY_CUES: dict[str, tuple[re.Pattern[str], ...]] = {
+    "IMRAD_EXPERIMENT": (
+        re.compile(r"\b(?:randomiz|placebo|cohort|control\s+group)\b|随机对照|对照组"),
+        re.compile(r"\bp\s*[<=>]\s*0\.[0-9]+|\bconfidence\s+interval\b|置信区间|显著性"),
+    ),
+    "CS_ML_METHOD_ABLATION": (
+        re.compile(r"\b(?:benchmark|epoch|inference\s+latency|throughput|fine-?tun)\b|数据集|推理延迟|微调"),
+        re.compile(r"\b(?:f1|bleu|accuracy|rouge|hyperparameter)\b|准确率|超参数"),
+    ),
+    "THEORY_DERIVATION": (
+        re.compile(r"\b(?:we\s+prove|q\.e\.d\.|convergence\s+rate|upper\s+bound|lower\s+bound)\b|收敛阶|上界|下界"),
+        re.compile(r"\b(?:iff|bounded|counterexample|follows\s+from\s+lemma)\b|当且仅当|反例"),
+    ),
+    "SYSTEMATIC_REVIEW_SURVEY": (
+        re.compile(r"\b(?:systematic\s+review|meta-?analysis|databases?\s+searched|screened\s+records)\b|系统综述|meta分析"),
+        re.compile(r"\b(?:publication\s+bias|forest\s+plot|pooled\s+estimate)\b|发表偏倚|合并效应"),
+    ),
+}
+
+
 def route_document_type(headings: Sequence[str], full_text: str = "") -> dict[str, Any]:
-    """Lightweight local heuristic router for paper genre with MIXED and UNKNOWN fallbacks."""
+    """Lightweight domain-neutral structural router with MIXED and UNKNOWN fallbacks."""
     joined_headings = " | ".join(normalize_text(h) for h in headings)
-    norm_text = normalize_text(full_text[:20000]) if full_text else joined_headings
+    norm_body = normalize_text(full_text[:20000]) if full_text else joined_headings
     signals: list[str] = []
-    scores: dict[str, int] = {
-        "IMRAD_EXPERIMENT": 0,
-        "CS_ML_METHOD_ABLATION": 0,
-        "THEORY_DERIVATION": 0,
-        "SYSTEMATIC_REVIEW_SURVEY": 0,
-    }
+    scores: dict[str, int] = {genre: 0 for genre in _GENRE_HEADING_CUES}
 
-    if re.search(r"\b(?:materials?\s+and\s+methods?|participants?|clinical|patients?|cohort|randomiz|placebo)\b|临床|随机对照|受试者", norm_text):
-        scores["IMRAD_EXPERIMENT"] += 2
-        signals.append("imrad_experimental_terms")
-    if re.search(r"\b(?:ablation|model\s+variations?|baseline|hyperparameters?|architecture|benchmark)\b|消融", norm_text):
-        scores["CS_ML_METHOD_ABLATION"] += 2
-        signals.append("cs_ml_ablation_terms")
-    if re.search(r"\b(?:theorem|lemma|corollary|proposition|proof|axiom|lipschitz|convergence)\b|定理|引理|证明", norm_text):
-        scores["THEORY_DERIVATION"] += 2
-        signals.append("theory_derivation_terms")
-    if re.search(r"\b(?:prisma|systematic\s+review|meta-?analysis|search\s+strategy|eligibility|heterogeneity|funnel\s+plot)\b|系统综述|纳入排除|异质性", norm_text):
-        scores["SYSTEMATIC_REVIEW_SURVEY"] += 2
-        signals.append("systematic_review_terms")
+    for genre, h_pats in _GENRE_HEADING_CUES.items():
+        for idx, pat in enumerate(h_pats):
+            if pat.search(joined_headings):
+                scores[genre] += 2
+                signals.append(f"{genre.lower()}:heading_{idx}")
+        for idx, pat in enumerate(_GENRE_BODY_CUES[genre]):
+            if pat.search(norm_body):
+                scores[genre] += 1
+                signals.append(f"{genre.lower()}:body_{idx}")
 
-    nonzero = [(k, v) for k, v in scores.items() if v > 0]
+    nonzero = sorted(((k, v) for k, v in scores.items() if v > 0), key=lambda kv: -kv[1])
     if not nonzero:
         return {"primary": "UNKNOWN", "confidence": 0.25, "signals": signals, "fallback_used": True}
 
-    nonzero.sort(key=lambda kv: -kv[1])
     top_genre, top_score = nonzero[0]
-    if len(nonzero) >= 2 and nonzero[1][1] == top_score:
+    if len(nonzero) >= 2 and nonzero[1][1] >= 2 and (top_score - nonzero[1][1]) <= 1:
         return {"primary": "MIXED", "confidence": 0.5, "signals": signals, "fallback_used": True}
 
-    confidence = min(0.95, 0.55 + 0.15 * top_score)
+    confidence = min(0.95, 0.55 + 0.08 * top_score)
     return {"primary": top_genre, "confidence": round(confidence, 2), "signals": signals, "fallback_used": False}
 
 
@@ -188,7 +218,8 @@ def verify_native_structure(
                             f"Role assignment references unknown anchor_id '{aid}'.",
                         )
 
-        # Verify parent_id referential integrity & acyclicity within the same paper
+        # Verify parent_id referential integrity & acyclicity using shared graph cycle detector
+        parent_edges: dict[str, set[str]] = {}
         for sec_id, sec in local_sections.items():
             parent_id = sec.get("parent_id")
             if parent_id is None:
@@ -199,16 +230,15 @@ def verify_native_structure(
                     f"section:{sec_id}",
                     f"parent_id '{parent_id}' not found in paper '{pid}'.",
                 )
-                continue
-            visited: set[str] = {sec_id}
-            curr: str | None = str(parent_id)
-            while curr is not None:
-                if curr in visited:
-                    report.add_error("SECTION_CYCLE", f"section:{sec_id}", f"Cycle detected in native_sections parent_id chain at '{curr}'.")
-                    break
-                visited.add(curr)
-                curr_sec = local_sections.get(curr)
-                curr = str(curr_sec["parent_id"]) if curr_sec and curr_sec.get("parent_id") is not None else None
+            else:
+                parent_edges.setdefault(sec_id, set()).add(str(parent_id))
+
+        for cyc in find_graph_cycles(parent_edges):
+            report.add_error(
+                "SECTION_CYCLE",
+                f"section:{cyc[0]}",
+                f"Cycle detected in native_sections parent_id chain: {' -> '.join(cyc)}.",
+            )
 
         sections_by_paper[pid] = set(local_sections.keys())
 
