@@ -130,9 +130,9 @@ def atomic_write_json(path: str | Path, data: Any, *, indent: int | None = 2) ->
 
 
 def normalize_text(text: str) -> str:
-    """Apply NFKC normalization, soft-hyphen/hyphen-wrap repair, dash unification, whitespace collapse, and casefold."""
+    """Apply NFKC normalization, strip Unicode format controls (Cf), repair hyphen wraps, and casefold."""
     cleaned = unicodedata.normalize("NFKC", text)
-    cleaned = cleaned.replace("\u00ad", "")
+    cleaned = "".join(ch for ch in cleaned if unicodedata.category(ch) != "Cf")
     cleaned = _HYPHEN_BREAK_RE.sub("", cleaned)
     cleaned = cleaned.replace("\u2212", "-").replace("\u2013", "-").replace("\u2014", "-").replace("\u2010", "-")
     return re.sub(r"\s+", " ", cleaned).strip().casefold()
@@ -235,10 +235,12 @@ def make_anchor_id(
 
 
 def _normalize_scientific_lexical(raw_text: str) -> str:
-    """Normalize commas, Unicode minus, superscripts, and 10^k scientific forms into Decimal-parseable text."""
+    """Normalize commas, format controls, Unicode minus, superscripts, and 10^k scientific forms."""
     # Convert Unicode superscript runs before NFKC so 10⁴ becomes 10^4 rather than 104.
     text = _SUPERSCRIPT_RUN_RE.sub(lambda m: "^" + m.group(0).translate(_SUPERSCRIPT_TRANS), raw_text)
-    text = unicodedata.normalize("NFKC", text).strip().replace("\u2212", "-").replace("\u2013", "-").replace("\u2014", "-")
+    text = unicodedata.normalize("NFKC", text)
+    text = "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+    text = text.strip().replace("\u2212", "-").replace("\u2013", "-").replace("\u2014", "-")
     text = text.replace(",", "").rstrip("%％").strip()
     if text.startswith("(") and text.endswith(")") and text[1:-1].strip()[:1].isdigit():
         text = "-" + text[1:-1].strip()

@@ -718,3 +718,12 @@ def test_source_parser_bundle_consumed_by_verify_notes_and_project_cli(tmp_path:
     assert vn.main(["--result", str(bad_path), "--case", str(case_path), "--project", str(blocked_out), "--json"]) == 1
     _ = capsys.readouterr()
     assert not blocked_out.exists()
+
+
+def test_unicode_format_control_chars_normalized() -> None:
+    """All Unicode Cf format controls (zero-width space, BOM, word joiner, soft hyphen) must normalize cleanly."""
+    dirty = "\ufeffcata\u200blytic ac\u00adtiv\u2060ity at 1.5\u200be-4 mol/L"
+    assert norm.normalize_text(dirty) == "catalytic activity at 1.5e-4 mol/l"
+    assert av.excerpt_matches_text("catalytic activity", dirty) == 1
+    assert av.excerpt_matches_text("enzymatic activity", dirty) == 0
+    assert norm.decimal_interval_compatible("1.5\u200be-4", "0.00015") == (True, "exact")

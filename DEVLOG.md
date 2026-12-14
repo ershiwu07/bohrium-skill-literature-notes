@@ -44,3 +44,7 @@
   - `scripts/verify_notes.py` & `SKILL.md` / `SUBMISSION.md`：新增 `--project OUT_FILE`（与 `--allow-partial`），校验通过后先做动态 `output_contract` 投影并二次独立复核，再 `atomic_write_json` 落盘（阻断时拒绝覆盖写出）。
   - `tests/test_verify_notes.py`：补充科学计数法与极值边界、`source_parser.py` 截断/损坏/双栏重排/交错不确定、以及 `source_parser -> verify_notes --project -> 二次终检` 端到端闭环测试。
 - 本地验证：`pytest -v`（30 passed）、`verify_notes.py --result references/paper_knowledge.example.json --json`（`ok: true`）与 `verify_notes.py --preflight .`（`PASS`, `file_count=24`）均通过（暂不 `git push` 与 `playground submit`）。
+
+## 2026-12-14｜完成 v2.2.1：Unicode `Cf` 不可见格式字符统一归一化
+- 在 `scripts/normalize.py` 的 `normalize_text` 与 `_normalize_scientific_lexical` 中，以通用 `unicodedata.category(ch) != "Cf"` 过滤替代 `\u00ad` 单字符特判，统一消除 PDF 零宽空格（`\u200b`）、BOM（`\ufeff`）、词连接符（`\u2060`）与软连字符导致的锚点或数值误拒。
+- 于 `tests/test_verify_notes.py` 增补 `test_unicode_format_control_chars_normalized`；运行 `pytest -v`（31 passed）、示例校验与 `--preflight .` 全绿后本地提交。
