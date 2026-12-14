@@ -2,43 +2,39 @@
 
 ## 好任务｜为什么科研文献总结需要专门的 Skill
 
-科研人员与文献综述工作流使用通用大模型总结学术论文时，表面流畅但极易产生四类隐蔽失真：
-1. **对不上（模板硬套）**：用单一固定模板硬套实验型（IMRaD）、CS/ML 消融型、理论推导型与系统综述型论文，打乱原论文论证推进链或迫使模型脑补不适用槽位（如给纯定理推导论文硬写消融实验）。
-2. **留不住（摘要去条件化）**：高压缩比改写时悄悄删去成立前提（样本量、参数阈值、控制变量、理论假设）、外推边界、负面/阴性结果与作者自述局限，将“条件成立”扭曲成“无条件全称判断”。
-3. **找不回（锚点漂移与术语/冲突混乱）**：缺乏可追溯的章节/页码/图表/公式/原句摘录锚点；同一论文中缩写与全称未规范化导致知识点分裂重复；正文与表格或跨文献冲突被静默覆盖而不加标记。
-4. **用不上（无法对比检索且受限场景易臆测）**：缺乏可并排对比的论文卡片（Paper Card）与可检索可下钻的知识点条目（Knowledge Item）；遇到扫描件、加密、双栏错序、缺图数据、超长论文或动态 `output_contract` 时容易臆测或丢字段。
+通用大模型直接总结科研论文时，实证研究表明极易产生四类隐蔽失真：
+1. **体裁模板硬套导致论证骨架失真**：用单一固定模板硬套实验型（IMRaD）、CS/ML 消融型、理论推导型与系统综述型论文，会破坏原生章节推进顺序或强迫填满无关槽位（Schrader et al. 2023; Budgen et al. 2008）。
+2. **高压缩比剥离前提与阴性结果（限定语去条件化）**：Peters & Chin-Yee (2025) 对 10 个模型 4,900 份摘要的实证研究显示，即使明确要求准确，模型仍普遍把限定条件下结论泛化为无条件全称判断，并遗漏阴性结果与作者自述局限（Al Azher et al. 2025; Tang et al. 2023）。
+3. **无锚点或表级粗锚点导致不可回溯与静默冲突**：科学表格验证研究（Ho et al. 2025）表明表级链接不足以定位证据，必须绑定最小单元格集合与多粒度原文锚点；同时多模型在冲突证据下可能无依据偏爱某一方（Jiayang et al. 2024），导致静默覆盖或缩写分裂重复（Zilio et al. 2022）。
+4. **受限运行时与自动指标不可靠**：长文困难页面解析存在跨栏错序与公式缺失（Yang et al. 2026），且单一自动事实指标在改写扰动下不稳定（Mujahid et al. 2026），必须显式区分确定性核验与人工/语义复核边界。
 
 ---
 
-## 好作品｜架构设计与技术亮点
+## 好作品｜v2 架构设计与技术创新
 
-本 Skill（`literature-notes-structured`）以 **「改写层与原始证据层分离」** 为核心底座，由轻量纯文本指令、Schema 规范与零外部依赖的纯 Python 标准库核验器组成：
+本 Skill（`literature-notes-structured`）基于 **Canonical Schema 1.0.0**（[paper_knowledge.schema.json](references/paper_knowledge.schema.json)）与纯 Python 3.12 标准库底座构建，核心实现三大设计决策：
 
-1. **两层结构对齐（`native_outline` + `argument_role`）**
-   - 第一层原样保留论文原生一/二/三级标题与 `order_index` 推进顺序；
-   - 第二层映射至 17 类体裁中立论证角色，兼容 IMRaD 实验、CS/ML 消融、理论推导、系统综述与混合体裁；不适用扩展槽位显式标为 `not_applicable`。
-2. **统一事实账本与多粒度锚点（与赛题四共用内核）**
-   - `SourceAnchor` 绑定 `section_path`、段落索引、物理/印刷页码、`figure_id`、`table_id`+行列键、`equation_id` 与原文 `excerpt`（缺失维度保持 `null`）；
-   - `Decimal` 原样精度与末位半单位（±0.5 ULP）区间比对防四舍五入误判；
-   - `alias_map` 规范化同义术语/缩写，内部与跨研究矛盾保留双锚点并强制标记 `CONFLICT_FLAG`。
-3. **反"去条件化"门禁与四态证据分级**
-   - 任何引用带前提/边界事实的摘要句与 `PaperCard.key_findings` 必须保留 `retained_conditions`，并强制切分 `author_stated` 与 `reviewer_identified` 局限；
-   - 严格区分 `SUPPORTED`、`CONTRADICTED`、`PLAUSIBLE_UNSTATED`、`INSUFFICIENT_EVIDENCE`，禁止无锚点断言标为 `SUPPORTED` 或把合理推测伪装成已验证结论。
-4. **确定性核验与显式人工复核边界（`scripts/verify_notes.py`）**
-   - 纯 Python 3.12 标准库实现，零额外安装开销，契合 Harbor 64 请求 / 900s 预算；
-   - 自动检查动态 `case.json` `output_contract` 与 `case_id` 保真、章节顺序单调性、NFKC/跨栏归一化摘录命中与页码核对、前提保留、术语冲突、四态不变量及 `--preflight` 打包合规；
-   - 显式输出 `human_review_required` 清单，诚实标出语义忠实度与因果判断等需人工复核的边界。
-5. **六类极端输入降级契约**
-   - 覆盖纯扫描件 OCR 置信度边界、加密/损坏止损、双栏坐标重排、缺图/公式乱码留空、40–120 页层次化阅读与 `skipped_sections` 披露、非中文文献跨语种原文摘录锚定。
+1. **双层结构对齐（`native_sections` + 35 类多标签 `argument_roles`）**
+   - `structure_mapper.py` 保留原生标题层级、`parent_id` 无环树与单调 `order`，不改名、不重排；
+   - 角色层采用 35 值多标签受控词表映射，支持 `MIXED` 与 `UNKNOWN`（`fallback_used=true`）回退，兼容四类体裁及混合论文。
+2. **统一 `Fact Ledger` 与隔离证据白名单（与赛题四共用内核）**
+   - `normalize.py`、`anchor_verifier.py` 与 `fact_ledger.py` 实现改写层（`PaperCard` / `KnowledgeItem`）与原始证据层（`Fact` / `Anchor`）解耦；
+   - 支持物理/印刷页码、`bbox`、`table_ref`（最小行列键与续表 `continuation_of`）、Unicode code point 偏移与 NFKC 归一化唯一命中校验（仅 `anchor_status=="unique"` 可支撑 `SUPPORTED`）；
+   - `Decimal` ±0.5 ULP 区间校验防舍入误判与单位/百分比混用；`alias_map` 禁止循环与 `ambiguous` 别名自动合并；冲突双方保留双锚点与 `CONFLICT_FLAG`。
+3. **限定语风险门禁（`qualifier_gate.py`）与局部修补（`repair.py`）**
+   - 先从原句与账本冻结 `qualifiers[]`，再对比生成层词形与条件线索：合法跨语种释义标为非阻断 `QUALIFIER_RISK` 送单次批量复核，显式删前提且无风险标记或改为全称泛化则阻断，并通过追加式 `modifications[]`（`REPLACE_SPAN` / `DISCLOSE_UNCERTAINTY`）修复；
+   - `PaperCard.limitations[]` 强制切分 `AUTHOR_STATED`、`REVIEWER_IDENTIFIED` 与 `SYSTEM_INFERRED`。
+4. **严格分离 `machine_status` 与 `semantic_status`，适配动态契约与六类边界异常**
+   - `contract_validator.py` 使用纯标准库实现 Draft 2020-12 Schema 校验及 `case.json` `output_contract` 哈希、JSON Pointer 投影与往返校验；
+   - `budget.py` 使用单调时钟硬约束 ≤900 秒 / ≤64 请求 / ≤16,384 tokens；内置六类异常（扫描 OCR、加密/损坏、双栏错序、缺图/公式、40–120 页长文、非中文跨语种）诚实降级规范。
 
 ---
 
-## 好效果｜当前本地验证与后续实验计划
+## 好效果｜当前验证与评测计划（诚实披露边界）
 
-- **v1 已完成本地确定性测试验证（`tests/test_verify_notes.py` & `--preflight`）**：
-  - 覆盖 4 类不同体裁正向样例（IMRaD 实验型、CS/ML 消融型、理论推导型、系统综述型）及跨语种中文笔记+英文原文摘录锚定验证；
-  - 覆盖对抗反例拦截：摘要/卡片去条件化（`SUMMARY_QUALIFIER_DROPPED`）、阴性结果丢失（`NEGATIVE_RESULT_DROPPED`）、原文错页与摘录未命中（`ANCHOR_PAGE_MISMATCH` / `ANCHOR_EXCERPT_NOT_FOUND`）、`SUPPORTED` 无锚点或违反 `scope_checks`、未披露 `PLAUSIBLE_UNSTATED` 混入结论、同义词重复知识点分裂与静默覆盖冲突（`DUPLICATE_KNOWLEDGE_ITEM` / `SILENT_CONFLICT_OVERWRITE`）、原生章节倒序（`SECTION_ORDER_DRIFT`）、动态 `output_contract` 缺字段与 `case_id` 篡改；
-  - 覆盖无误杀正例对照（正确标记 `not_applicable` 的理论论文、保留双锚点 `CONFLICT_FLAG` 的冲突记录、保留精准限定条件的压缩结论、诚实降级的加密/OCR 文档）。
-- **待补充的官方与离线对照验证（尚未运行，不作虚构）**：
-  - 官方 Harbor 容器内 3 个真实案例 × 3 次重复的「Baseline Agent vs Skill Agent」配对评测尚未运行；
-  - 下一步 v2 将结合深度调研报告引入更多跨学科公开论文做离线配对基准对照，并补充耗时、请求次数与真实增益数据。
+- **v2 本地确定性测试与规范校验已完成**：
+  - 机器可执行契约 `references/paper_knowledge.schema.json` 与跨论文示例 `references/paper_knowledge.example.json`（涵盖 Transformer 与 NTK）已通过纯标准库 Schema 校验、跨对象引用闭环、锚点状态与限定语检查；
+  - `tests/test_verify_notes.py` 与 `tests/test_adversarial_cases.py` 全面覆盖严格 JSON（拒绝 `NaN`/`Infinity`/重复键）、四类体裁与 `MIXED`/`UNKNOWN` 回退、九类非法 fixture（无锚点 `SUPPORTED`、跨对象重复 ID、跨句借证据、摘要删条件、`Decimal` 末位舍入与错数、别名循环与多义、冲突双锚与静默覆盖、动态契约缺字段与往返校验失败、预算/坐标/偏移超界）、六类异常降级诚实输出、以及 5 个合成对抗测例（`ADV-01` 理论条件剥离、`ADV-02` 临床阴性亚组删除、`ADV-03` 跨页续表错行、`ADV-04` 公式假设缺失诱导、`ADV-05` 别名去重 vs 冲突对照）；
+  - 提交包 `--preflight .` 自检全绿（全 UTF-8 纯文本、无二进制/符号链接/凭证、文件数与总大小远低于红线）。
+- **尚未运行的端到端对照评测（`[待本地验证]`，严禁编造分数）**：
+  - 四篇真实公开论文（Vaswani 2017、Jacot 2018、RECOVERY 2020、Tafere 2024）上的 **Baseline Agent vs Skill Agent** 配对实验与消融（`w/o native structure`、`w/o qualifier gate`、`w/o anchor whitelist`、`w/o alias/conflict module`），以及官方 Harbor 容器 3 案例 × 3 次重复实测均尚未执行，评测方案已沉淀于 [references/eval_protocol.md](references/eval_protocol.md)。

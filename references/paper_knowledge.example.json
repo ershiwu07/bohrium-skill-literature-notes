@@ -1,0 +1,260 @@
+{
+  "schema_version": "1.0.0",
+  "case_id": "demo:cross-paper",
+  "status": "complete",
+  "sources": [
+    {
+      "source_id": "src:transformer",
+      "media_type": "application/pdf",
+      "uri": "https://arxiv.org/abs/1706.03762",
+      "input_path": null,
+      "sha256": null,
+      "language": "en",
+      "extraction_method": "illustrative_manual_excerpt",
+      "extraction_version": "demo-1",
+      "text_layer_status": "usable"
+    },
+    {
+      "source_id": "src:ntk",
+      "media_type": "application/pdf",
+      "uri": "https://arxiv.org/abs/1806.07572",
+      "input_path": null,
+      "sha256": null,
+      "language": "en",
+      "extraction_method": "illustrative_manual_excerpt",
+      "extraction_version": "demo-1",
+      "text_layer_status": "usable"
+    }
+  ],
+  "paper_cards": [
+    {
+      "paper_id": "paper:transformer",
+      "title": "Attention Is All You Need",
+      "bibliography": {
+        "authors": ["Ashish Vaswani", "Noam Shazeer", "Niki Parmar", "Jakob Uszkoreit", "Llion Jones", "Aidan N. Gomez", "Łukasz Kaiser", "Illia Polosukhin"],
+        "year": 2017,
+        "venue": "NeurIPS 2017 / arXiv:1706.03762",
+        "identifiers": {"arxiv": "1706.03762"}
+      },
+      "document_type": {
+        "primary": "CS_ML_METHOD_ABLATION",
+        "confidence": 0.99,
+        "signals": ["native heading: Model Architecture", "native heading: Model Variations", "Table 3"],
+        "fallback_used": false
+      },
+      "source_ids": ["src:transformer"],
+      "native_sections": [
+        {
+          "section_id": "sec:transformer:abstract",
+          "heading_original": "Abstract",
+          "level": 1,
+          "order": 0,
+          "parent_id": null,
+          "section_path": ["Abstract"],
+          "anchor_ids": ["anchor:transformer:abstract"],
+          "argument_roles": [{"role": "OBJECTIVE", "confidence": 0.95, "anchor_ids": ["anchor:transformer:abstract"]}]
+        },
+        {
+          "section_id": "sec:transformer:variations",
+          "heading_original": "6.2 Model Variations",
+          "level": 2,
+          "order": 1,
+          "parent_id": null,
+          "section_path": ["6 Results", "6.2 Model Variations"],
+          "anchor_ids": [],
+          "argument_roles": [{"role": "ABLATION", "confidence": 0.99, "anchor_ids": []}]
+        }
+      ],
+      "comparison": {
+        "research_question": [{"text": "能否以注意力机制替代序列转导模型中的循环与卷积结构。", "knowledge_item_ids": ["ki:transformer:architecture"], "review": {"machine_status": "pass", "semantic_status": "pending", "confidence": null, "reviewer": null}}],
+        "objects_inputs": [],
+        "methods_conditions": [],
+        "core_contributions": [{"text": "提出完全基于注意力机制的 Transformer 架构。", "knowledge_item_ids": ["ki:transformer:architecture"], "review": {"machine_status": "pass", "semantic_status": "pending", "confidence": null, "reviewer": null}}],
+        "core_findings": [],
+        "limitations_negative_results": [],
+        "reproducibility_availability": []
+      },
+      "limitations": [],
+      "genre_extensions": {"ml_method": {"ablation_table_labels": ["Table 3"]}},
+      "alias_map": []
+    },
+    {
+      "paper_id": "paper:ntk",
+      "title": "Neural Tangent Kernel: Convergence and Generalization in Neural Networks",
+      "bibliography": {
+        "authors": ["Arthur Jacot", "Franck Gabriel", "Clément Hongler"],
+        "year": 2018,
+        "venue": "NeurIPS 2018 / arXiv:1806.07572",
+        "identifiers": {"arxiv": "1806.07572"}
+      },
+      "document_type": {
+        "primary": "THEORY_DERIVATION",
+        "confidence": 0.98,
+        "signals": ["Theorem 1", "Theorem 2", "Appendix proofs", "infinite-width limit"],
+        "fallback_used": false
+      },
+      "source_ids": ["src:ntk"],
+      "native_sections": [
+        {
+          "section_id": "sec:ntk:abstract",
+          "heading_original": "Abstract",
+          "level": 1,
+          "order": 0,
+          "parent_id": null,
+          "section_path": ["Abstract"],
+          "anchor_ids": ["anchor:ntk:abstract"],
+          "argument_roles": [{"role": "THEOREM", "confidence": 0.9, "anchor_ids": ["anchor:ntk:abstract"]}]
+        },
+        {
+          "section_id": "sec:ntk:numerical",
+          "heading_original": "6 Numerical experiments",
+          "level": 1,
+          "order": 1,
+          "parent_id": null,
+          "section_path": ["6 Numerical experiments"],
+          "anchor_ids": [],
+          "argument_roles": [{"role": "EXPERIMENT", "confidence": 0.98, "anchor_ids": []}]
+        }
+      ],
+      "comparison": {
+        "research_question": [{"text": "神经网络在梯度下降训练中的函数演化能否由核方法描述。", "knowledge_item_ids": ["ki:ntk:limit"], "review": {"machine_status": "pass", "semantic_status": "pending", "confidence": null, "reviewer": null}}],
+        "objects_inputs": [],
+        "methods_conditions": [{"text": "NTK 的确定性与训练期不变性结论以无限宽度极限为前提。", "knowledge_item_ids": ["ki:ntk:limit"], "review": {"machine_status": "pass", "semantic_status": "pending", "confidence": null, "reviewer": null}}],
+        "core_contributions": [],
+        "core_findings": [{"text": "在无限宽度极限下，NTK 收敛到显式极限核并在训练中保持不变。", "knowledge_item_ids": ["ki:ntk:limit"], "review": {"machine_status": "pass", "semantic_status": "pending", "confidence": null, "reviewer": null}}],
+        "limitations_negative_results": [],
+        "reproducibility_availability": []
+      },
+      "limitations": [],
+      "genre_extensions": {"theory": {"theorem_labels": ["Theorem 1", "Theorem 2"], "proof_anchors": ["Appendix A"]}},
+      "alias_map": [{"alias_id": "alias:ntk", "surface": "NTK", "canonical_id": "concept:ntk", "canonical_form": "Neural Tangent Kernel", "scope": "paper_local", "status": "explicit", "anchor_ids": ["anchor:ntk:abstract"]}]
+    }
+  ],
+  "knowledge_items": [
+    {
+      "item_id": "ki:transformer:architecture",
+      "paper_id": "paper:transformer",
+      "section_ids": ["sec:transformer:abstract"],
+      "statement_zh": "Transformer 完全基于注意力机制，不使用循环或卷积。",
+      "statement_original": "We propose a new simple network architecture, the Transformer, based solely on attention mechanisms, dispensing with recurrence and convolutions entirely.",
+      "topic_tags": ["sequence transduction", "attention"],
+      "method_tags": ["Transformer"],
+      "entity_ids": [],
+      "evidence_type": "AUTHOR_REPORTED_TEXT",
+      "argument_roles": ["METHOD"],
+      "fact_ids": ["fact:transformer:architecture"],
+      "anchor_ids": ["anchor:transformer:abstract"],
+      "qualifiers": [],
+      "evidence_status": "SUPPORTED",
+      "review": {"machine_status": "pass", "semantic_status": "pending", "confidence": null, "reviewer": null},
+      "uncertainty_ids": [],
+      "flags": [],
+      "relations": []
+    },
+    {
+      "item_id": "ki:ntk:limit",
+      "paper_id": "paper:ntk",
+      "section_ids": ["sec:ntk:abstract"],
+      "statement_zh": "在无限宽度极限下，NTK 收敛到显式极限核并在训练中保持不变。",
+      "statement_original": "While the NTK is random at initialization and varies during training, in the infinite-width limit it converges to an explicit limiting kernel and it stays constant during training.",
+      "topic_tags": ["neural tangent kernel", "training dynamics"],
+      "method_tags": ["kernel gradient"],
+      "entity_ids": ["concept:ntk"],
+      "evidence_type": "THEORETICAL_DERIVATION",
+      "argument_roles": ["THEOREM", "ASSUMPTION"],
+      "fact_ids": ["fact:ntk:limit"],
+      "anchor_ids": ["anchor:ntk:abstract"],
+      "qualifiers": [{"type": "THEORETICAL_ASSUMPTION", "text": "in the infinite-width limit", "anchor_ids": ["anchor:ntk:abstract"]}],
+      "evidence_status": "SUPPORTED",
+      "review": {"machine_status": "pass", "semantic_status": "pending", "confidence": null, "reviewer": null},
+      "uncertainty_ids": [],
+      "flags": [],
+      "relations": []
+    }
+  ],
+  "fact_ledger": [
+    {
+      "fact_id": "fact:transformer:architecture",
+      "paper_id": "paper:transformer",
+      "canonical_key": "transformer|architecture_basis|attention_only",
+      "subject": "Transformer",
+      "predicate": "architecture_basis",
+      "object": {"lexical": "attention_only; no recurrence; no convolution", "unit": null},
+      "qualifiers": [],
+      "anchor_ids": ["anchor:transformer:abstract"],
+      "evidence_status": "SUPPORTED",
+      "review": {"machine_status": "pass", "semantic_status": "pending", "confidence": null, "reviewer": null},
+      "flags": []
+    },
+    {
+      "fact_id": "fact:ntk:limit",
+      "paper_id": "paper:ntk",
+      "canonical_key": "ntk|training_behavior|deterministic_constant|infinite_width",
+      "subject": "Neural Tangent Kernel",
+      "predicate": "training_behavior",
+      "object": {"lexical": "converges_to_explicit_limit_and_stays_constant", "unit": null},
+      "qualifiers": [{"type": "THEORETICAL_ASSUMPTION", "text": "in the infinite-width limit", "anchor_ids": ["anchor:ntk:abstract"]}],
+      "anchor_ids": ["anchor:ntk:abstract"],
+      "evidence_status": "SUPPORTED",
+      "review": {"machine_status": "pass", "semantic_status": "pending", "confidence": null, "reviewer": null},
+      "flags": []
+    }
+  ],
+  "anchors": [
+    {
+      "anchor_id": "anchor:transformer:abstract",
+      "source_id": "src:transformer",
+      "section_path": ["Abstract"],
+      "paragraph_index": 0,
+      "physical_page": 1,
+      "printed_page": "1",
+      "bbox": null,
+      "figure_label": null,
+      "table_ref": null,
+      "equation_label": null,
+      "char_start": null,
+      "char_end": null,
+      "offset_unit": "unicode_codepoint",
+      "text_version_sha256": null,
+      "excerpt": "We propose a new simple network architecture, the Transformer, based solely on attention mechanisms, dispensing with recurrence and convolutions entirely.",
+      "excerpt_normalized": "we propose a new simple network architecture, the transformer, based solely on attention mechanisms, dispensing with recurrence and convolutions entirely.",
+      "extraction_confidence": null,
+      "anchor_status": "unique"
+    },
+    {
+      "anchor_id": "anchor:ntk:abstract",
+      "source_id": "src:ntk",
+      "section_path": ["Abstract"],
+      "paragraph_index": 0,
+      "physical_page": 1,
+      "printed_page": "1",
+      "bbox": null,
+      "figure_label": null,
+      "table_ref": null,
+      "equation_label": null,
+      "char_start": null,
+      "char_end": null,
+      "offset_unit": "unicode_codepoint",
+      "text_version_sha256": null,
+      "excerpt": "While the NTK is random at initialization and varies during training, in the infinite-width limit it converges to an explicit limiting kernel and it stays constant during training.",
+      "excerpt_normalized": "while the ntk is random at initialization and varies during training, in the infinite-width limit it converges to an explicit limiting kernel and it stays constant during training.",
+      "extraction_confidence": null,
+      "anchor_status": "unique"
+    }
+  ],
+  "uncertainties": [],
+  "modifications": [
+    {"modification_id": "mod:init", "target_id": "demo:cross-paper", "operation": "CREATE", "before": null, "after": "created illustrative cross-paper record", "reason": "Schema demonstration only; not an experimental result.", "anchor_ids": [], "timestamp": null}
+  ],
+  "contract_mapping": {
+    "output_contract_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "field_maps": [
+      {"source_path": "/paper_cards", "target_path": "/papers", "required": true, "preserve_null": true},
+      {"source_path": "/knowledge_items", "target_path": "/notes", "required": true, "preserve_null": true}
+    ],
+    "unmapped_required_fields": [],
+    "roundtrip_pass": true
+  },
+  "run": {"elapsed_seconds": 0, "model_requests": 0, "max_response_tokens": 16384, "ocr_pages": 0, "status": "complete"},
+  "extensions": {"demo": {"synthetic": true, "note": "合法结构样例；不代表已运行模型或人工确认语义。"}}
+}

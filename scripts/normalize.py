@@ -1,0 +1,241 @@
+"""Strict JSON I/O, NFKC text normalization, deterministic SHA-256 IDs, Decimal ULP intervals, and shared report models."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import tempfile
+import unicodedata
+from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any
+
+_HYPHEN_BREAK_RE = re.compile(r"(?<=[A-Za-z])-\s*\n\s*(?=[A-Za-z])")
+_NUMBER_CLEAN_RE = re.compile(r"^[+\-]?(?:\d+(?:\.\d+)?|\.\d+)$")
+
+
+@dataclass
+class VerificationIssue:
+    """Single deterministic verification error, risk, or warning."""
+
+    code: str
+    severity: str  # "blocking" | "risk" | "warning"
+    location: str
+    message: str
+    suggested_action: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "code": self.code,
+            "severity": self.severity,
+            "location": self.location,
+            "message": self.message,
+            "suggested_action": self.suggested_action,
+        }
+
+
+@dataclass
+class VerificationReport:
+    """Aggregated deterministic audit report separating blocking checks, risks, and human review items."""
+
+    ok: bool = True
+    blocking_errors: list[VerificationIssue] = field(default_factory=list)
+    risks: list[VerificationIssue] = field(default_factory=list)
+    warnings: list[VerificationIssue] = field(default_factory=list)
+    metrics: dict[str, Any] = field(default_factory=dict)
+    human_review_required: list[dict[str, str]] = field(default_factory=list)
+
+    def add_error(self, code: str, location: str, message: str, suggested_action: str | None = None) -> None:
+        self.blocking_errors.append(VerificationIssue(code, "blocking", location, message, suggested_action))
+        self.ok = False
+
+    def add_risk(self, code: str, location: str, message: str, suggested_action: str | None = None) -> None:
+        self.risks.append(VerificationIssue(code, "risk", location, message, suggested_action))
+
+    def add_warning(self, code: str, location: str, message: str, suggested_action: str | None = None) -> None:
+        self.warnings.append(VerificationIssue(code, "warning", location, message, suggested_action))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "blocking_count": len(self.blocking_errors),
+            "risk_count": len(self.risks),
+            "warning_count": len(self.warnings),
+            "blocking_errors": [e.to_dict() for e in self.blocking_errors],
+            "risks": [r.to_dict() for r in self.risks],
+            "warnings": [w.to_dict() for w in self.warnings],
+            "metrics": self.metrics,
+            "human_review_required": self.human_review_required,
+        }
+
+
+def _reject_nonfinite_constant(token: str) -> Any:
+    raise ValueError(f"Invalid non-finite JSON constant: {token!r}")
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, val in pairs:
+        if key in obj:
+            raise ValueError(f"Duplicate JSON object key: {key!r}")
+        obj[key] = val
+    return obj
+
+
+def loads_json_strict(text: str) -> Any:
+    """Parse JSON text strictly, rejecting NaN/Infinity constants and duplicate object keys."""
+    return json.loads(
+        text,
+        parse_constant=_reject_nonfinite_constant,
+        object_pairs_hook=_reject_duplicate_keys,
+    )
+
+
+def read_json_strict(path: str | Path) -> Any:
+    """Read and strictly parse a UTF-8 JSON file."""
+    return loads_json_strict(Path(path).read_text(encoding="utf-8"))
+
+
+def canonical_json(obj: Any) -> str:
+    """Serialize obj into deterministic key-sorted compact UTF-8 JSON without NaN/Infinity."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
+def atomic_write_json(path: str | Path, data: Any, *, indent: int | None = 2) -> None:
+    """Atomically write strict UTF-8 JSON to disk via sibling temp file and os.replace."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(data, ensure_ascii=False, indent=indent, allow_nan=False) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(payload)
+        os.replace(tmp_name, target)
+    except Exception:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+
+
+def normalize_text(text: str) -> str:
+    """Apply NFKC normalization, soft-hyphen/hyphen-wrap repair, dash unification, whitespace collapse, and casefold."""
+    cleaned = unicodedata.normalize("NFKC", text)
+    cleaned = cleaned.replace("\u00ad", "")
+    cleaned = _HYPHEN_BREAK_RE.sub("", cleaned)
+    cleaned = cleaned.replace("\u2212", "-").replace("\u2013", "-").replace("\u2014", "-").replace("\u2010", "-")
+    return re.sub(r"\s+", " ", cleaned).strip().casefold()
+
+
+def compact_match_text(text: str) -> str:
+    """Collapse all whitespace after NFKC normalization for PDF/CJK column-spacing resilience."""
+    return re.sub(r"\s+", "", normalize_text(text))
+
+
+def slice_codepoints(text: str, char_start: int, char_end: int) -> str:
+    """Extract a substring using Python Unicode code point offsets."""
+    if char_start < 0 or char_end <= char_start or char_end > len(text):
+        raise ValueError(f"Invalid codepoint slice [{char_start}:{char_end}] for length {len(text)}")
+    return text[char_start:char_end]
+
+
+def make_fact_id(
+    paper_id: str,
+    canonical_key: str,
+    lexical_value: str,
+    unit: str | None,
+    qualifiers: list[Any] | tuple[Any, ...],
+    primary_anchor_id: str | None,
+) -> str:
+    """Compute a deterministic SHA-256 fact identifier (fact:<24hex>) shared with Track 4."""
+    norm_quals = sorted(normalize_text(str(q)) for q in qualifiers)
+    payload = canonical_json({
+        "paper_id": paper_id,
+        "canonical_key": normalize_text(canonical_key),
+        "lexical": normalize_text(lexical_value),
+        "unit": normalize_text(unit) if unit is not None else None,
+        "qualifiers": norm_quals,
+        "primary_anchor": primary_anchor_id,
+    })
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
+    return f"fact:{digest}"
+
+
+def make_anchor_id(
+    source_id: str,
+    physical_page: int | None,
+    location_key: Any,
+    excerpt_normalized: str,
+) -> str:
+    """Compute a deterministic SHA-256 anchor identifier (anchor:<24hex>)."""
+    payload = canonical_json({
+        "source_id": source_id,
+        "physical_page": physical_page,
+        "location": location_key,
+        "excerpt_normalized": normalize_text(excerpt_normalized),
+    })
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
+    return f"anchor:{digest}"
+
+
+def parse_decimal(raw: object) -> Decimal | None:
+    """Parse a lexical numeric string strictly into Decimal, never using binary float."""
+    if isinstance(raw, Decimal):
+        return raw if raw.is_finite() else None
+    if isinstance(raw, bool) or isinstance(raw, float) or raw is None:
+        return None
+    text = unicodedata.normalize("NFKC", str(raw)).strip().replace("\u2212", "-")
+    text = text.replace(",", "").rstrip("%％").strip()
+    if text.startswith("(") and text.endswith(")") and text[1:-1].strip()[:1].isdigit():
+        text = "-" + text[1:-1].strip()
+    if not _NUMBER_CLEAN_RE.fullmatch(text):
+        return None
+    try:
+        val = Decimal(text)
+    except InvalidOperation:
+        return None
+    return val if val.is_finite() else None
+
+
+def _is_percent_like(lexical: object, unit: str | None) -> bool:
+    u = normalize_text(unit or "")
+    s = str(lexical or "")
+    return "%" in s or "％" in s or u in {"%", "percent", "percentage", "pct"}
+
+
+def _ulp_interval(value: Decimal) -> tuple[Decimal, Decimal]:
+    exponent = value.as_tuple().exponent
+    if not isinstance(exponent, int):
+        return value, value
+    radius = Decimal(1).scaleb(exponent) / Decimal(2)
+    return value - radius, value + radius
+
+
+def decimal_interval_compatible(
+    claimed_raw: object,
+    source_raw: object,
+    *,
+    claimed_unit: str | None = None,
+    source_unit: str | None = None,
+) -> tuple[bool, str]:
+    """Compare two Decimal values using +/-0.5 ULP interval overlap while guarding unit/percent mismatches."""
+    c_norm_unit = normalize_text(claimed_unit or "")
+    s_norm_unit = normalize_text(source_unit or "")
+    if _is_percent_like(claimed_raw, claimed_unit) != _is_percent_like(source_raw, source_unit):
+        return False, "percent_vs_ratio_mismatch"
+    if c_norm_unit and s_norm_unit and c_norm_unit != s_norm_unit:
+        return False, f"unit_mismatch:{claimed_unit}!={source_unit}"
+
+    claimed = parse_decimal(claimed_raw)
+    source = parse_decimal(source_raw)
+    if claimed is None or source is None:
+        return False, "non_numeric"
+    if claimed == source:
+        return True, "exact"
+    c_low, c_high = _ulp_interval(claimed)
+    s_low, s_high = _ulp_interval(source)
+    if c_high < s_low or s_high < c_low:
+        return False, f"numeric_mismatch:{claimed}!={source}"
+    return True, "rounding_compatible"

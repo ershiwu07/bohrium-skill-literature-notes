@@ -1,63 +1,78 @@
 ---
 name: literature-notes-structured
-description: Generate section-aligned, precondition-preserving, multi-granularity anchor-linked scientific literature summaries, side-by-side Paper Cards, and retrievable Knowledge Items across IMRaD, CS/ML ablation, theoretical derivation, and systematic review papers, verified by a deterministic pure-Python audit script under Harbor runtime contracts.
+description: Generate section-aligned, precondition-preserving, multi-granularity anchor-linked scientific literature summaries, side-by-side Paper Cards, and retrievable Knowledge Items across IMRaD, CS/ML ablation, theoretical derivation, and systematic review papers under Canonical Schema 1.0.0 and Harbor runtime contracts.
 ---
 
-# 文献总结与结构化笔记 Skill（赛题三 v1）
+# 文献总结与结构化笔记 Skill（赛题三 v2 / Canonical Schema 1.0.0）
 
-本 Skill 用于在受限科研容器内（预算上限 **64 次请求 / 900 秒 / 16,384 tokens per response**）完成学术文献深度阅读、结构化笔记生成、多篇论文卡片并排对比及确定性溯源核验。核心原则：**改写层与原始证据层分离**、**先查体裁原生骨架再对齐**、**只做基于锚点的忠实压缩，绝不靠删前提或脑补换取流畅**。
+本 Skill 面向受限科研容器（硬上限 **64 次模型请求 / 900 秒 / 16,384 tokens per response**；内部软预留 **48 次请求 / 840 秒**，典型执行预算 **14–29 次请求 / ≤750 秒**），用于完成跨体裁科学文献深度阅读、双层结构化笔记、可并排对比 `PaperCard`、可检索 `KnowledgeItem` 与共享 `Fact Ledger` 溯源输出。
 
-详细 Schema 定义与 `machine_verifiable` / `human_review_required` 字段边界见 [references/note_schema.md](references/note_schema.md)；可复用示意样例与合成对抗测例见 [references/illustrative_examples.json](references/illustrative_examples.json)（注意：均为示意与合成测例，非正式评测答案）。
+核心工程规范与契约文档：
+- 机器可执行契约：[references/paper_knowledge.schema.json](references/paper_knowledge.schema.json)（Draft 2020-12, `schema_version: "1.0.0"`）
+- 跨论文合法示例：[references/paper_knowledge.example.json](references/paper_knowledge.example.json)
+- 规范与字段边界：[references/note_schema.md](references/note_schema.md)
+- 评测与消融规范：[references/eval_protocol.md](references/eval_protocol.md)
 
 ---
 
-## 执行流水线（6 步标准流程）
+## 一、预算配额与端到端执行流水线
 
-### Step 0：动态读取输入契约与预算规划
-1. 读取 `/input/case.json` 与 `task.md`，**动态提取 `case_id`、`output_contract`、输入文件列表及任务目标**。
-2. 严禁假设固定输入路径或固定输出结构：最终写入 `/app/output/result.json` 时，**必须完整保留原 `case_id` 与 `output_contract` 要求的全部字段及类型**，同时诚实维护 `status`、`sources`、`uncertainty` 与 `change_log`。
-3. 在 64 次请求与 900 秒上限内预留预算：优先使用本地 Python 脚本（`/skills/weekly-skill/scripts/verify_notes.py` 与容器工具 `pdf-text-tool`）完成解析、分栏重排与确定性校验，把 LLM 请求集中于骨架角色识别、事实提炼、条件保留与语义复核。
+```text
+/input/case.json + task.md + PDF/XML
+   │
+   ▼ [0 请求 / ≤90s] 本地严格 JSON 读取、契约哈希(contract_mapping)、版面/文本层体检
+   │
+   ▼ [0–1 请求 / ≤45s] 原生章节树 (native_sections) + 体裁路由 (支持 MIXED / UNKNOWN 回退) + 多标签 argument_roles
+   │
+   ▼ [8–16 请求 / ≤300s] 分章节候选抽取 → alias_map → 统一 Fact Ledger + SourceAnchor (先冻结候选，不先摘要)
+   │
+   ▼ [2–4 请求 / ≤90s] 关键图表 (table_ref 最小单元格) 与公式核对
+   │
+   ▼ [2–4 请求 / ≤120s] 从账本综合 PaperCard (7 维 comparison + limitations 来源切分) 与 KnowledgeItem (逐句隔离白名单)
+   │
+   ▼ [0 请求 / 本地] scripts/verify_notes.py 确定性审计 (Schema / 锚点 / Decimal / 别名 / 冲突 / 限定语风险)
+   │
+   ▼ [1–2 请求 / ≤90s] 仅对高风险项 (QUALIFIER_RISK / 冲突) 做一次批量语义复核
+   │
+   ▼ [1–2 请求 / ≤60s] 追加式局部修补 (REPLACE_SPAN / DISCLOSE_UNCERTAINTY) → 投影至动态 output_contract → 原子写入
+```
 
-### Step 1：输入体检与极端场景降级矩阵
-先用本地工具探测 PDF/文档可用性（页数、文本层字符数、双栏坐标、加密/损坏状态、语种），按以下规则执行降级并如实写入 `uncertainty`：
+### Step 0：严格读取契约与预算初始化
+1. 使用 `scripts/normalize.py` 的严格 JSON 解析器读取 `/input/case.json`（拒绝 `NaN`/`Infinity` 与重复键），提取并锁定 `case_id`、`output_contract` 及其 SHA-256 哈希（`contract_mapping.output_contract_sha256`）。
+2. 初始化单调时钟预算器（`scripts/budget.py`）：达到软上限（48 请求 / 840 秒）即停止新增模型请求并输出已核验的部分结果（`status="partial"`），禁止隐藏重试或超时后掩盖失败。
 
-| 极端场景 | 检测信号 | 本地处理与预算控制 | 诚实标注与输出状态 |
+### Step 1：本地体检与六类边界异常处置矩阵
+所有配额均为初始建议值 `[待本地验证]`；异常条目必须写入根 `uncertainties[]`（含 `uncertainty_id`, `scope`, `code`, `message`, `severity`, `affected_ids`），缺失字段保持 `null`，禁止用常识补全。
+
+| 异常场景与触发信号 | 本地动作 | 建议配额 `[待本地验证]` | 降级状态与诚实标注 |
 |---|---|---|---|
-| **纯扫描件 / 无文本层 PDF** | `pdf-text-tool` 提取可打印字符极少或全乱码 | 调用 `ocr-tool`；先跑目录/摘要/结论/核心图表页，长扫描件按预算分批 OCR | `anchor.match_status="degraded_ocr"`；低置信数字或模糊文字标 `INSUFFICIENT_EVIDENCE`，写明 OCR 置信度边界 |
-| **加密 / 权限锁定 / 损坏 PDF** | 解析器报错、无法解密或文件头损坏 | **严禁绕过权限或凭标题/摘要臆测全文**；尝试合法可读元数据后立即止损 | `status="failed"` 或 `"degraded"`，在 `uncertainty` 记录具体失败原因与缺失页范围 |
-| **双栏 / 多栏排版错序** | 提取文本出现跨栏半句拼接或页眉页脚插入正文 | 使用带坐标的版面提取（按左栏/右栏 x 坐标聚类排序），剔除重复页眉页脚后再切段 | 在 `sources` 与 `change_log` 记录版面重排动作；跨栏疑难段落标明页码和栏位 |
-| **缺图原始数据 / 公式乱码** | 仅见折线图/热图无数值表；公式含 `□`/缺失 ToUnicode | 仅叙述图例/趋势等可见定性结论，或用 `pdf-render-tool` 核查可见标签；**禁止肉眼反推未标数字** | 缺失数值处标 `INSUFFICIENT_EVIDENCE`，`uncertainty` 注明 `"figure_raw_data_missing"` / `"formula_unrecoverable"` |
-| **超长论文（40–120 页 / 大附录）** | 页数超过单次精读预算（如 > 30 页） | 采用**层次化阅读**：全扫目录建立完整 `native_outline` → 精读引言/方法条件/主实验/消融/局限/结论 → 按主题按需抽查附录 | 未精读章节列入 `skipped_sections` 与 `uncertainty`（`"page_budget_truncated"`），不伪造全覆盖 |
-| **非中文文献转中文笔记** | 原文为英文（或德/法/日/中英混排） | 笔记与卡片主述使用中文，**专业缩写首次出现保留英文全称，且 `SourceAnchor.excerpt`（或 `original_quote`）必须保留原文原句片段** | 保证中文改写与原文片段可跨语种做确定性核验 |
+| **纯扫描 / 无文本层**（可提取字符极少、图像覆盖高） | 先抽 1–3 页验证；仅对摘要、目录、结论、关键图表页调 `ocr-tool`；记录置信度 | 180 秒、≤12 页、0–2 请求 | `flags` 加 `OCR_LOW_CONFIDENCE`，低置信字段 `null`；无法取主线则 `partial/failed` |
+| **权限加密 / 损坏**（解析报权限/EOF/对象错误） | **严禁绕过权限**；尝试安全备用解析器，记录错误与可用页 | 30–60 秒、0 请求 | `ENCRYPTED_SOURCE` / `CORRUPT_SOURCE`；仅输出可验证元数据，不臆测正文 |
+| **双栏 / 多栏错序**（同一水平带跨栏混拼、句法断裂） | 页块聚类、栏内排序、跨栏对象单列；抽样渲染核对；不确定则保留块级锚点 | 90 秒、0–1 请求 | `READING_ORDER_UNCERTAIN`；受影响段落仅作候选，不入无条件结论 |
+| **缺图原始数据 / 公式乱码**（无数据表、缺 ToUnicode） | 保留图/表/公式标签、图注与正文引用；仅抽明确可读数字，不反推不可见数值 | 60 秒、0–2 请求 | `MISSING_FIGURE_DATA` / `FORMULA_UNRECOVERABLE`，值置 `null`，标 `INSUFFICIENT_EVIDENCE` |
+| **超长 40–120 页 / 庞大附录** | 目录与章节路由；摘要、引言末段、结论、局限、主表与关键证明页保底；**中间摘要只作路由，最终关键论断必须回到原始锚点** | 解析≤150 秒；总计≤36 请求、≤780 秒 | 未覆盖章节登记 `TRUNCATED_INPUT` 并列覆盖清单，不把“未读到”写成“原文没有” |
+| **非中文 / 中英混排** | 分离 `statement_zh` 与 `statement_original`；保留原语言 `excerpt`、专业术语与符号 | 90 秒、1–3 请求 | `TRANSLATION_UNCERTAIN`；原文锚点不可被中文译文替代 |
 
-### Step 2：识别论文体裁与原生章节骨架（"对得上"）
-1. 提取原文完整一/二/三级目录或标题流，构建 `native_outline`（含 `section_id`、`section_path`、`title`、`level`、`order_index`、`page_range`）。
-2. 判断论文体裁 `genre`（`imrad_experimental` | `cs_ml_ablation` | `theoretical_derivation` | `systematic_review` | `hybrid_or_unknown`）与 `genre_confidence`，并将每个原生章节映射至受控词表中的 `argument_role`（见 [note_schema.md](references/note_schema.md) 第 2.2 节）。
-3. **禁止套模板硬塞**：
-   - 生成 `section_notes` 时**必须严格保持 `native_outline` 的 `order_index` 单调递增推进顺序**。
-   - 对当前体裁不适用的 `PaperCard.genre_extensions` 槽位（如纯理论推导论文的 `ablation_summary`），显式填 `{"status": "not_applicable", "reason": "..."}`，严禁编造或强行迁移内容。
+### Step 2：原生章节树 + 多标签论证角色（"对得上"）
+1. 原样抽取 `native_sections`（`section_id`, `heading_original`, `level`, `order`, `parent_id`, `section_path`, `anchor_ids`）：保留原题与推进顺序，**不改名、不重排**。
+2. 识别 `document_type.primary`（`IMRAD_EXPERIMENT` | `CS_ML_METHOD_ABLATION` | `THEORY_DERIVATION` | `SYSTEMATIC_REVIEW_SURVEY` | `MIXED` | `UNKNOWN`）：信号冲突或低置信时仅增加 1 次分类请求；仍不确定则置 `UNKNOWN` 与 `fallback_used=true`，用通用角色覆盖。
+3. 为章节与 `KnowledgeItem` 标注多标签 35 类 `argument_roles`（允许 `OTHER`），`genre_extensions` 仅填当前体裁实际存在之扩展（如 `ml_method`, `theory`, `experiment`, `systematic_review`）。
 
-### Step 3：建立统一事实账本、多粒度锚点与术语表（"找得回"）
-1. 将文中关键定量数据、实验条件、定理/假设、阴性结果与作者局限抽取至 `fact_ledger`：
-   - 每个 `SourceAnchor` 绑定实际存在的定位维度（`section_path`、`paragraph_index`、`page`、`printed_page`、`figure_id`、`table_id` + `row_key`/`col_key`、`equation_id`、`char_span`、`excerpt`）。**未知维度保持 `null`，绝不猜填。**
-   - 数值保持 `Decimal` 原样精度文本（`raw_value` + `object_or_value` + `unit`），避免四舍五入扭曲比较。
-2. 构建文档局部 `alias_map`：将全称、缩写、符号记法及跨章节同义词统一到 `canonical_term` 并附 `definition_anchor_id`；若存在一词多义，显式填写 `homonym_note`。
-3. **冲突显式保留（`CONFLICT_FLAG`）**：当正文叙述与表格/附录数据、或综述中两项研究之间出现口径/结论冲突时，**同时保留双方锚定事实与锚点**，在 `conflicts` 与对应卡片/知识点上置 `conflict_flag: true`，并将对应结论等级设为 `CONTRADICTED` 或 `INSUFFICIENT_EVIDENCE`，严禁静默覆盖取舍。
+### Step 3：统一 Fact Ledger、多粒度锚点与别名/冲突（"找得回"）
+1. **先抽 Fact 与 Anchor，后写笔记**：
+   - `Anchor` 精确绑定 `source_id`, `section_path`, `paragraph_index`, `physical_page`, `printed_page`, `bbox`, `figure_label`, `table_ref`（含最小单元格 `row_keys`/`column_keys` 与续表 `continuation_of`）, `equation_label`, Unicode code point 偏移（`char_start`/`char_end`）及 `excerpt`/`excerpt_normalized`。
+   - **只有 `anchor_status == "unique"` 的锚点才可支撑 `evidence_status == "SUPPORTED"`**；`ambiguous` 与 `unbound` 均不得判为已支持。
+   - `Fact.object.lexical` 保留原始词面，数值比较采用 `Decimal` ±0.5 ULP 容差；单位不同或百分比与小数比例混用不得直接判等。
+2. **别名表与去重**：显式提取 `alias_map`（`paper_local` 优先），`ambiguous` 别名禁止自动合并；`cross_paper_candidate` 仅作候选提示。同 `(paper_id, fact_ids, entities, qualifiers)` 表面重复应合并为一条 `KnowledgeItem` 并聚合同源锚点。
+3. **冲突双锚保留（`CONFLICT_FLAG`）**：正文、表格、附录或跨研究存在矛盾时，保留双方各自 `Fact` 与 `Anchor` 并标记 `CONFLICT_FLAG`，禁止静默覆盖；冲突项不得标为 `SUPPORTED`。
 
-### Step 4：前置条件保留与双层产物综合（"留得住" + "用得上"）
-1. 生成三类互补但溯源一致的输出结构：
-   - **`section_notes`**：逐节对齐原文论证顺序，不跳节、不倒序。
-   - **`paper_cards`**：面向多篇论文并排对比，必须显式包含 `research_question`、`core_contributions`、`study_objects_or_data`、`method_and_conditions`、`key_findings`（带 `retained_conditions`）、`negative_or_null_results`、`limitations`（切分 `author_stated` 与 `reviewer_identified`）、`reproducibility_availability` 及体裁扩展槽位。
-   - **`knowledge_items`**：面向按主题/方法/实体检索的可复用知识条目，支持通过 `fact_ids` 与 `anchor_ids` 下钻回原文。
-2. **反"去条件化"铁律**：
-   - 任何从条件化事实（带有样本限制、参数阈值、假设、控制变量、适用范围或统计 caveats）压缩而来的摘要句或 `key_findings`，**必须同步在 `retained_conditions` 字段及正文中保留限定前提**。
-   - 严禁把“仅在 X 条件下成立”改写为“始终/普遍成立”，也严禁在总结时略去无效实验、阴性结果或高延迟/高成本等权衡代价。
-3. **四态证据判定与边界诚实**：
-   - 严格区分 `SUPPORTED`、`CONTRADICTED`、`PLAUSIBLE_UNSTATED`、`INSUFFICIENT_EVIDENCE`。
-   - 合理推断但原文未明说的缺口分析（如审稿视角的方法局限）若写入，必须标 `PLAUSIBLE_UNSTATED` 并置 `unstated_disclosed: true` 与登记 `uncertainty`，不可混入 `SUPPORTED`。
+### Step 4：逐句隔离白名单、限定语保留与双层产物（"留得住" + "用得上"）
+1. 为每条 `KnowledgeItem` 与 `PaperCard.comparison` 7 维 `LinkedText` 构建**隔离证据白名单**（禁止跨句借用账本中别处的 Fact/Anchor）。
+2. 完整保留四类约束：`qualifiers[]`（前提/样本范围/参数/控制/理论假设/统计条件/外推边界/权衡）、`NEGATIVE_RESULT`、`limitations[]` 强制区分 `origin: AUTHOR_STATED | REVIEWER_IDENTIFIED | SYSTEM_INFERRED`。
+3. 严守 `review` 双状态诚实边界：`machine_status`（`pass|fail|not_applicable`）与 `semantic_status`（`pending|model_checked|human_confirmed|disputed`）分离，**`model_checked` 绝不伪装成 `human_confirmed`**；`PLAUSIBLE_UNSTATED` 必须显式披露为推断。
 
-### Step 5：确定性核验、局部修补与 `/app/output/result.json` 输出
-1. 在写入最终结果前，运行确定性核验脚本（纯 Python 标准库，零外部依赖）：
+### Step 5：确定性审计、高风险批量复核与动态契约输出
+1. 运行纯标准库确定性核验器（也可对单篇/跨篇做独立检验）：
    ```bash
    python3 /skills/weekly-skill/scripts/verify_notes.py \
      --result /app/work/candidate_result.json \
@@ -65,10 +80,5 @@ description: Generate section-aligned, precondition-preserving, multi-granularit
      --source /app/work/extracted_pages.json \
      --json
    ```
-   （若无 `/input/case.json`，可用 `--result` 单独校验内部结构与原文锚点。）
-2. 若返回 `blocking_errors`：
-   - **`SUMMARY_QUALIFIER_DROPPED` / `NEGATIVE_RESULT_DROPPED` / `DECISION_FLIP`**：执行 `REPLACE_SPAN`，把缺失的前提条件、边界或阴性结果补回摘要与 `retained_conditions`；
-   - **`ANCHOR_EXCERPT_NOT_FOUND` / `ANCHOR_PAGE_MISMATCH`**：回查提取页面修正精确页码与原句摘录；若确认原文缺失或 OCR 不可读，执行 `DISCLOSE_UNCERTAINTY`，将条目降级为 `INSUFFICIENT_EVIDENCE` 并写入 `uncertainty`；
-   - **`SILENT_CONFLICT_OVERWRITE` / `UNCANONICALIZED_DUPLICATE_TERM`**：补全 `alias_map` 或拆分为带 `CONFLICT_FLAG` 的双锚点冲突记录；
-   - **`CONTRACT_MISSING_FIELD` / `CONTRACT_TYPE_MISMATCH`**：对照 `/input/case.json` 的 `output_contract` 补齐缺失字段并确保 `case_id` 完全一致。
-3. 验证通过（`ok: true` 或在明确降级场景下无虚假 `SUPPORTED` 阻断）后，将最终 JSON 写入 `/app/output/result.json`，并在 `change_log` 中简要记录体裁判断、降级动作与核验修补历史。
+2. 若出现 `QUALIFIER_RISK` 或高风险冲突，仅打包高风险条目与对应隔离白名单执行 **1–2 次批量语义复核**，并按需执行追加式局部修补（`modifications[]` 记录 `REPLACE_SPAN` 补回前提，或 `DISCLOSE_UNCERTAINTY` 如实披露缺口；**严禁靠删除核心结论换取通过**）。
+3. 通过 `scripts/contract_validator.py` 将规范记录投影至 `/input/case.json` 要求的 `output_contract`（原样复制 `case_id`，检查 `roundtrip_pass`），使用 `atomic_write_json` 写入 `/app/output/result.json` 后做二次独立校验。

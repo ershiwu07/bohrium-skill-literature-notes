@@ -17,3 +17,11 @@
   - `SUBMISSION.md`（完整陈述「好任务 / 好作品 / 好效果」，严守仅披露本地已验证结果、不编造平台分数）。
   - `tests/test_verify_notes.py`（覆盖多体裁正向样例、摘要去条件化、阴性结果丢弃、锚点错页/未命中、四态证据不变量、术语碰撞/重复条目与静默覆盖冲突、`Decimal` ±0.5 ULP 精度、动态 `output_contract` 多形状、诚实降级、CLI 与 preflight 校验）。
 - 本地验证：`D:\codex\work\FIA-report\.venv\Scripts\python.exe -m pytest -q` 与 `scripts/verify_notes.py --preflight .` 均通过（19 passed, blocking=0, warnings=0, 11 files；暂不 `git push` 与 `playground submit`）。
+
+## 2026-12-14｜完成 v2 深度调研整合：Canonical Schema 1.0.0 与模块化纯标准库底座
+- 依据 `ANTIGRAVITY_HANDOFF.md`、`paper_knowledge.schema.json` 与 `paper_knowledge.example.json` 完成 v2 升级：
+  - `references/`：引入 `paper_knowledge.schema.json`（Draft 2020-12, `schema_version: "1.0.0"`）与 `paper_knowledge.example.json`（Transformer + NTK 跨论文示例），更新 `references/note_schema.md` 并新增 `references/eval_protocol.md`（四篇公开测试集、五类合成对抗测例与四项消融设计）；移除 v1 `illustrative_examples.json`。
+  - `scripts/`（纯 Python 3.12 标准库模块化架构）：新增 `normalize.py`（严格 JSON 拒 `NaN`/`Infinity`/重复键、原子写、NFKC、SHA-256 ID、`Decimal` ±0.5 ULP 容差）、`budget.py`（单调时钟与 900s/64 请求/16,384 tokens 上限）、`anchor_verifier.py`（物理页/偏移/bbox/续表/唯一命中校验）、`structure_mapper.py`（原生 `native_sections` 无环树 + 35 类多标签角色 + `MIXED`/`UNKNOWN` 回退）、`fact_ledger.py`（跨对象 ID 唯一、逐句隔离白名单、别名无环与多义防护、`CONFLICT_FLAG` 双锚、四态约束）、`qualifier_gate.py`（`QUALIFIER_RISK` 非阻断初筛 + 去条件化/泛化阻断 + `AUTHOR_STATED`/`REVIEWER_IDENTIFIED`/`SYSTEM_INFERRED` 局限切分）、`contract_validator.py`（纯标准库 Draft 2020-12 Schema 校验、动态 `output_contract` SHA-256 与 JSON Pointer 投影/往返检查）、`repair.py`（追加式 `REPLACE_SPAN`/`DISCLOSE_UNCERTAINTY`），并由 `verify_notes.py` 统一编排与执行 `--preflight`。
+  - `SKILL.md` 与 `SUBMISSION.md`：同步 v2 14–29 请求预算流水线、六类异常处置矩阵、隔离白名单与 `machine_status`/`semantic_status` 诚实边界。
+  - `tests/`：新增 `tests/test_adversarial_cases.py`（合成对抗测例 `ADV-01`–`ADV-05`）并重写 `tests/test_verify_notes.py`（覆盖 9 类非法 fixture、Schema 1.0.0、严格 JSON、预算/偏移/bbox/续表/循环、动态契约投影与 preflight）。
+- 本地验证：`pytest -v`（21 passed）、`verify_notes.py --result references/paper_knowledge.example.json --json`（`ok: true`）与 `verify_notes.py --preflight .`（`PASS`, 23 files）均通过；待完成真实公开论文 Baseline vs Skill 配对实验后推送 GitHub 与执行 `playground submit --dry-run`。

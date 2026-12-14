@@ -1,0 +1,356 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:bohrium:paper-knowledge:1.0.0",
+  "title": "Canonical Paper Card, Knowledge Item and Fact Ledger record",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "case_id", "status", "sources", "paper_cards", "knowledge_items", "fact_ledger", "anchors", "uncertainties", "modifications", "contract_mapping", "run", "extensions"],
+  "properties": {
+    "schema_version": {"const": "1.0.0", "x-machine_verifiable": true, "x-human_review_required": false},
+    "case_id": {"type": "string", "minLength": 1, "x-machine_verifiable": true, "x-human_review_required": false},
+    "status": {"enum": ["complete", "partial", "failed"], "x-machine_verifiable": true, "x-human_review_required": false},
+    "sources": {"type": "array", "items": {"$ref": "#/$defs/Source"}},
+    "paper_cards": {"type": "array", "items": {"$ref": "#/$defs/PaperCard"}},
+    "knowledge_items": {"type": "array", "items": {"$ref": "#/$defs/KnowledgeItem"}},
+    "fact_ledger": {"type": "array", "items": {"$ref": "#/$defs/Fact"}},
+    "anchors": {"type": "array", "items": {"$ref": "#/$defs/Anchor"}},
+    "uncertainties": {"type": "array", "items": {"$ref": "#/$defs/Uncertainty"}},
+    "modifications": {"type": "array", "items": {"$ref": "#/$defs/Modification"}},
+    "contract_mapping": {"$ref": "#/$defs/ContractMapping"},
+    "run": {"$ref": "#/$defs/Run"},
+    "extensions": {"type": "object", "description": "Local, versioned extension data; never fetch remote schemas at validation time."}
+  },
+  "$defs": {
+    "ID": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9._:-]{0,127}$"},
+    "NullableString": {"type": ["string", "null"]},
+    "NullableInteger": {"type": ["integer", "null"]},
+    "Review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["machine_status", "semantic_status", "confidence", "reviewer"],
+      "properties": {
+        "machine_status": {"enum": ["pass", "fail", "not_applicable"], "x-machine_verifiable": true, "x-human_review_required": false},
+        "semantic_status": {"enum": ["pending", "model_checked", "human_confirmed", "disputed"], "x-machine_verifiable": false, "x-human_review_required": true},
+        "confidence": {"type": ["number", "null"], "minimum": 0, "maximum": 1, "x-machine_verifiable": false, "x-human_review_required": true},
+        "reviewer": {"type": ["string", "null"], "x-machine_verifiable": true, "x-human_review_required": false}
+      }
+    },
+    "Source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_id", "media_type", "uri", "input_path", "sha256", "language", "extraction_method", "extraction_version", "text_layer_status"],
+      "properties": {
+        "source_id": {"$ref": "#/$defs/ID"},
+        "media_type": {"type": "string", "minLength": 1},
+        "uri": {"$ref": "#/$defs/NullableString"},
+        "input_path": {"$ref": "#/$defs/NullableString"},
+        "sha256": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+        "language": {"type": ["string", "null"]},
+        "extraction_method": {"type": "string", "minLength": 1},
+        "extraction_version": {"type": "string", "minLength": 1},
+        "text_layer_status": {"enum": ["usable", "sparse", "absent", "encrypted", "corrupt", "unknown"]}
+      },
+      "x-machine_verifiable": true,
+      "x-human_review_required": false
+    },
+    "RoleAssignment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role", "confidence", "anchor_ids"],
+      "properties": {
+        "role": {"enum": ["RESEARCH_GAP", "RESEARCH_QUESTION", "BACKGROUND", "OBJECTIVE", "DATA", "POPULATION", "INTERVENTION", "COMPARATOR", "OUTCOME", "EXPERIMENT", "METHOD", "METRIC", "STATISTICAL_TEST", "RESULT", "NEGATIVE_RESULT", "ABLATION", "ERROR_ANALYSIS", "EFFICIENCY", "ASSUMPTION", "DEFINITION", "LEMMA", "THEOREM", "PROOF_STEP", "COROLLARY", "COUNTEREXAMPLE", "SEARCH_STRATEGY", "ELIGIBILITY", "TAXONOMY", "HETEROGENEITY", "CONTRADICTORY_EVIDENCE", "LIMITATION", "AUTHOR_SPECULATION", "FUTURE_WORK", "CONCLUSION", "OTHER"]},
+        "confidence": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+        "anchor_ids": {"type": "array", "items": {"$ref": "#/$defs/ID"}, "uniqueItems": true}
+      },
+      "x-machine_verifiable": false,
+      "x-human_review_required": true
+    },
+    "Section": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["section_id", "heading_original", "level", "order", "parent_id", "section_path", "anchor_ids", "argument_roles"],
+      "properties": {
+        "section_id": {"$ref": "#/$defs/ID"},
+        "heading_original": {"type": "string", "minLength": 1},
+        "level": {"type": "integer", "minimum": 1},
+        "order": {"type": "integer", "minimum": 0},
+        "parent_id": {"anyOf": [{"$ref": "#/$defs/ID"}, {"type": "null"}]},
+        "section_path": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1},
+        "anchor_ids": {"type": "array", "items": {"$ref": "#/$defs/ID"}, "uniqueItems": true},
+        "argument_roles": {"type": "array", "items": {"$ref": "#/$defs/RoleAssignment"}}
+      }
+    },
+    "LinkedText": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text", "knowledge_item_ids", "review"],
+      "properties": {
+        "text": {"type": "string", "minLength": 1},
+        "knowledge_item_ids": {"type": "array", "items": {"$ref": "#/$defs/ID"}, "uniqueItems": true},
+        "review": {"$ref": "#/$defs/Review"}
+      },
+      "x-machine_verifiable": false,
+      "x-human_review_required": true
+    },
+    "ComparisonDimensions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["research_question", "objects_inputs", "methods_conditions", "core_contributions", "core_findings", "limitations_negative_results", "reproducibility_availability"],
+      "properties": {
+        "research_question": {"type": "array", "items": {"$ref": "#/$defs/LinkedText"}},
+        "objects_inputs": {"type": "array", "items": {"$ref": "#/$defs/LinkedText"}},
+        "methods_conditions": {"type": "array", "items": {"$ref": "#/$defs/LinkedText"}},
+        "core_contributions": {"type": "array", "items": {"$ref": "#/$defs/LinkedText"}},
+        "core_findings": {"type": "array", "items": {"$ref": "#/$defs/LinkedText"}},
+        "limitations_negative_results": {"type": "array", "items": {"$ref": "#/$defs/LinkedText"}},
+        "reproducibility_availability": {"type": "array", "items": {"$ref": "#/$defs/LinkedText"}}
+      }
+    },
+    "Alias": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["alias_id", "surface", "canonical_id", "canonical_form", "scope", "status", "anchor_ids"],
+      "properties": {
+        "alias_id": {"$ref": "#/$defs/ID"},
+        "surface": {"type": "string", "minLength": 1},
+        "canonical_id": {"$ref": "#/$defs/ID"},
+        "canonical_form": {"type": "string", "minLength": 1},
+        "scope": {"enum": ["paper_local", "cross_paper_candidate"]},
+        "status": {"enum": ["explicit", "candidate", "ambiguous"]},
+        "anchor_ids": {"type": "array", "items": {"$ref": "#/$defs/ID"}, "minItems": 1, "uniqueItems": true}
+      }
+    },
+    "Limitation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["limitation_id", "text", "origin", "knowledge_item_ids", "anchor_ids", "review"],
+      "properties": {
+        "limitation_id": {"$ref": "#/$defs/ID"},
+        "text": {"type": "string", "minLength": 1},
+        "origin": {"enum": ["AUTHOR_STATED", "REVIEWER_IDENTIFIED", "SYSTEM_INFERRED"]},
+        "knowledge_item_ids": {"type": "array", "items": {"$ref": "#/$defs/ID"}, "uniqueItems": true},
+        "anchor_ids": {"type": "array", "items": {"$ref": "#/$defs/ID"}, "uniqueItems": true},
+        "review": {"$ref": "#/$defs/Review"}
+      },
+      "x-machine_verifiable": false,
+      "x-human_review_required": true
+    },
+    "PaperCard": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["paper_id", "title", "bibliography", "document_type", "source_ids", "native_sections", "comparison", "limitations", "genre_extensions", "alias_map"],
+      "properties": {
+        "paper_id": {"$ref": "#/$defs/ID"},
+        "title": {"type": "string", "minLength": 1},
+        "bibliography": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["authors", "year", "venue", "identifiers"],
+          "properties": {
+            "authors": {"type": "array", "items": {"type": "string", "minLength": 1}},
+            "year": {"type": ["integer", "null"], "minimum": 0, "maximum": 9999},
+            "venue": {"$ref": "#/$defs/NullableString"},
+            "identifiers": {"type": "object", "additionalProperties": {"type": "string"}}
+          }
+        },
+        "document_type": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["primary", "confidence", "signals", "fallback_used"],
+          "properties": {
+            "primary": {"enum": ["IMRAD_EXPERIMENT", "CS_ML_METHOD_ABLATION", "THEORY_DERIVATION", "SYSTEMATIC_REVIEW_SURVEY", "MIXED", "UNKNOWN"]},
+            "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+            "signals": {"type": "array", "items": {"type": "string"}},
+            "fallback_used": {"type": "boolean"}
+          },
+          "x-machine_verifiable": false,
+          "x-human_review_required": true
+        },
+        "source_ids": {"type": "array", "items": {"$ref": "#/$defs/ID"}, "minItems": 1, "uniqueItems": true},
+        "native_sections": {"type": "array", "items": {"$ref": "#/$defs/Section"}},
+        "comparison": {"$ref": "#/$defs/ComparisonDimensions"},
+        "limitations": {"type": "array", "items": {"$ref": "#/$defs/Limitation"}},
+        "genre_extensions": {"type": "object", "description": "Optional experiment/ml_method/theory/systematic_review extension payloads."},
+        "alias_map": {"type": "array", "items": {"$ref": "#/$defs/Alias"}}
+      }
+    },
+    "Qualifier": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "text", "anchor_ids"],
+      "properties": {
+        "type": {"enum": ["PRECONDITION", "SAMPLE_SCOPE", "PARAMETER", "CONTROL", "THEORETICAL_ASSUMPTION", "STATISTICAL_CONDITION", "EXTRAPOLATION_LIMIT", "HEDGE", "TRADEOFF", "OTHER"]},
+        "text": {"type": "string", "minLength": 1},
+        "anchor_ids": {"type": "array", "items": {"$ref": "#/$defs/ID"}, "minItems": 1, "uniqueItems": true}
+      },
+      "x-machine_verifiable": false,
+      "x-human_review_required": true
+    },
+    "KnowledgeItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["item_id", "paper_id", "section_ids", "statement_zh", "statement_original", "topic_tags", "method_tags", "entity_ids", "evidence_type", "argument_roles", "fact_ids", "anchor_ids", "qualifiers", "evidence_status", "review", "uncertainty_ids", "flags", "relations"],
+      "properties": {
+        "item_id": {"$ref": "#/$defs/ID"},
+        "paper_id": {"$ref": "#/$defs/ID"},
+        "section_ids": {"type": "array", "items": {"$ref": "#/$defs/ID"}, "uniqueItems": true},
+        "statement_zh": {"type": "string", "minLength": 1, "x-machine_verifiable": false, "x-human_review_required": true},
+        "statement_original": {"$ref": "#/$defs/NullableString"},
+        "topic_tags": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+        "method_tags": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+        "entity_ids": {"type": "array", "items": {"$ref": "#/$defs/ID"}, "uniqueItems": true},
+        "evidence_type": {"enum": ["DIRECT_EXPERIMENT", "THEORETICAL_DERIVATION", "INDIRECT_CITATION", "AUTHOR_SPECULATION", "AUTHOR_REPORTED_TEXT", "SYSTEM_INFERENCE"]},
+        "argument_roles": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "fact_ids": {"type": "array", "items": {"$ref": "#/$defs/ID"}, "uniqueItems": true},
+        "anchor_ids": {"type": "array", "items": {"$ref": "#/$defs/ID"}, "uniqueItems": true},
+        "qualifiers": {"type": "array", "items": {"$ref": "#/$defs/Qualifier"}},
+        "evidence_status": {"$ref": "#/$defs/EvidenceStatus"},
+        "review": {"$ref": "#/$defs/Review"},
+        "uncertainty_ids": {"type": "array", "items": {"$ref": "#/$defs/ID"}, "uniqueItems": true},
+        "flags": {"type": "array", "items": {"enum": ["CONFLICT_FLAG", "QUALIFIER_RISK", "AMBIGUOUS_ALIAS", "OCR_LOW_CONFIDENCE", "MISSING_FIGURE_DATA", "FORMULA_UNRECOVERABLE", "TRUNCATED_INPUT"]}, "uniqueItems": true},
+        "relations": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["type", "target_item_id"], "properties": {"type": {"enum": ["SUPPORTS", "CONTRADICTS", "QUALIFIES", "DERIVES_FROM", "DUPLICATE_CANDIDATE"]}, "target_item_id": {"$ref": "#/$defs/ID"}}}}
+      }
+    },
+    "EvidenceStatus": {"enum": ["SUPPORTED", "CONTRADICTED", "PLAUSIBLE_UNSTATED", "INSUFFICIENT_EVIDENCE"], "x-machine_verifiable": true, "x-human_review_required": true},
+    "Value": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["lexical", "unit"],
+      "properties": {
+        "lexical": {"type": "string", "description": "Original lexical value; parse numeric values as Decimal, never binary float."},
+        "unit": {"$ref": "#/$defs/NullableString"}
+      }
+    },
+    "Fact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fact_id", "paper_id", "canonical_key", "subject", "predicate", "object", "qualifiers", "anchor_ids", "evidence_status", "review", "flags"],
+      "properties": {
+        "fact_id": {"$ref": "#/$defs/ID"},
+        "paper_id": {"$ref": "#/$defs/ID"},
+        "canonical_key": {"type": "string", "minLength": 1},
+        "subject": {"type": "string", "minLength": 1},
+        "predicate": {"type": "string", "minLength": 1},
+        "object": {"$ref": "#/$defs/Value"},
+        "qualifiers": {"type": "array", "items": {"$ref": "#/$defs/Qualifier"}},
+        "anchor_ids": {"type": "array", "items": {"$ref": "#/$defs/ID"}, "uniqueItems": true},
+        "evidence_status": {"$ref": "#/$defs/EvidenceStatus"},
+        "review": {"$ref": "#/$defs/Review"},
+        "flags": {"type": "array", "items": {"type": "string"}, "uniqueItems": true}
+      }
+    },
+    "BBox": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x0", "y0", "x1", "y1", "unit"],
+      "properties": {
+        "x0": {"type": "number"}, "y0": {"type": "number"}, "x1": {"type": "number"}, "y1": {"type": "number"},
+        "unit": {"enum": ["pdf_pt", "pixel", "normalized"]}
+      }
+    },
+    "TableRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["table_id", "row_keys", "column_keys", "continuation_of"],
+      "properties": {
+        "table_id": {"type": "string", "minLength": 1},
+        "row_keys": {"type": "array", "items": {"type": ["string", "integer"]}},
+        "column_keys": {"type": "array", "items": {"type": ["string", "integer"]}},
+        "continuation_of": {"$ref": "#/$defs/NullableString"}
+      }
+    },
+    "Anchor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["anchor_id", "source_id", "section_path", "paragraph_index", "physical_page", "printed_page", "bbox", "figure_label", "table_ref", "equation_label", "char_start", "char_end", "offset_unit", "text_version_sha256", "excerpt", "excerpt_normalized", "extraction_confidence", "anchor_status"],
+      "properties": {
+        "anchor_id": {"$ref": "#/$defs/ID"},
+        "source_id": {"$ref": "#/$defs/ID"},
+        "section_path": {"type": "array", "items": {"type": "string"}, "x-machine_verifiable": true, "x-human_review_required": false},
+        "paragraph_index": {"$ref": "#/$defs/NullableInteger", "minimum": 0},
+        "physical_page": {"$ref": "#/$defs/NullableInteger", "minimum": 1},
+        "printed_page": {"$ref": "#/$defs/NullableString"},
+        "bbox": {"anyOf": [{"$ref": "#/$defs/BBox"}, {"type": "null"}]},
+        "figure_label": {"$ref": "#/$defs/NullableString"},
+        "table_ref": {"anyOf": [{"$ref": "#/$defs/TableRef"}, {"type": "null"}]},
+        "equation_label": {"$ref": "#/$defs/NullableString"},
+        "char_start": {"$ref": "#/$defs/NullableInteger", "minimum": 0},
+        "char_end": {"$ref": "#/$defs/NullableInteger", "minimum": 0},
+        "offset_unit": {"const": "unicode_codepoint"},
+        "text_version_sha256": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+        "excerpt": {"type": "string", "minLength": 1},
+        "excerpt_normalized": {"type": "string", "minLength": 1},
+        "extraction_confidence": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+        "anchor_status": {"enum": ["unique", "ambiguous", "unbound"]}
+      },
+      "x-machine_verifiable": true,
+      "x-human_review_required": true
+    },
+    "Uncertainty": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["uncertainty_id", "scope", "code", "message", "severity", "affected_ids"],
+      "properties": {
+        "uncertainty_id": {"$ref": "#/$defs/ID"},
+        "scope": {"enum": ["source", "section", "knowledge_item", "fact", "anchor", "run", "contract"]},
+        "code": {"type": "string", "minLength": 1},
+        "message": {"type": "string", "minLength": 1},
+        "severity": {"enum": ["info", "warning", "blocking"]},
+        "affected_ids": {"type": "array", "items": {"$ref": "#/$defs/ID"}, "uniqueItems": true}
+      }
+    },
+    "Modification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["modification_id", "target_id", "operation", "before", "after", "reason", "anchor_ids", "timestamp"],
+      "properties": {
+        "modification_id": {"$ref": "#/$defs/ID"},
+        "target_id": {"$ref": "#/$defs/ID"},
+        "operation": {"enum": ["CREATE", "REPLACE_SPAN", "DISCLOSE_UNCERTAINTY", "RECLASSIFY", "REANCHOR", "MERGE_CANDIDATE"]},
+        "before": {"type": ["string", "null"]},
+        "after": {"type": ["string", "null"]},
+        "reason": {"type": "string", "minLength": 1},
+        "anchor_ids": {"type": "array", "items": {"$ref": "#/$defs/ID"}, "uniqueItems": true},
+        "timestamp": {"type": ["string", "null"], "format": "date-time"}
+      }
+    },
+    "FieldMap": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_path", "target_path", "required", "preserve_null"],
+      "properties": {
+        "source_path": {"type": "string", "minLength": 1},
+        "target_path": {"type": "string", "minLength": 1},
+        "required": {"type": "boolean"},
+        "preserve_null": {"type": "boolean"}
+      }
+    },
+    "ContractMapping": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["output_contract_sha256", "field_maps", "unmapped_required_fields", "roundtrip_pass"],
+      "properties": {
+        "output_contract_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "field_maps": {"type": "array", "items": {"$ref": "#/$defs/FieldMap"}},
+        "unmapped_required_fields": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+        "roundtrip_pass": {"type": "boolean"}
+      },
+      "x-machine_verifiable": true,
+      "x-human_review_required": false
+    },
+    "Run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["elapsed_seconds", "model_requests", "max_response_tokens", "ocr_pages", "status"],
+      "properties": {
+        "elapsed_seconds": {"type": "number", "minimum": 0, "maximum": 900},
+        "model_requests": {"type": "integer", "minimum": 0, "maximum": 64},
+        "max_response_tokens": {"type": "integer", "minimum": 1, "maximum": 16384},
+        "ocr_pages": {"type": "integer", "minimum": 0},
+        "status": {"enum": ["complete", "partial", "budget_exceeded", "failed"]}
+      },
+      "x-machine_verifiable": true,
+      "x-human_review_required": false
+    }
+  }
+}
