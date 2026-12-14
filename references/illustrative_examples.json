@@ -1,0 +1,438 @@
+{
+  "_notice": "可复用示意样例与合成对抗测例，非正式案例答案 (Illustrative schema examples and synthetic adversarial test cases only; NOT official competition case answers).",
+  "schema_version": "litnotes.v1",
+  "cross_genre_positive_examples": {
+    "imrad_experimental": {
+      "case_id": "synthetic_demo_imrad_01",
+      "status": "ok",
+      "sources": [
+        {
+          "doc_id": "synth_imrad_pdf",
+          "title": "Synthetic IMRaD Example: Enzyme Activity Under Controlled pH and Temperature",
+          "pages_read": [1, 2, 3, 4]
+        }
+      ],
+      "uncertainty": [],
+      "change_log": [
+        "Detected genre=imrad_experimental; mapped native IMRaD outline without forcing CS ablation slots."
+      ],
+      "native_outline": [
+        {
+          "section_id": "sec_1",
+          "section_path": "1. Introduction",
+          "title": "Introduction",
+          "level": 1,
+          "order_index": 0,
+          "page_range": [1, 1],
+          "argument_role": "problem_motivation"
+        },
+        {
+          "section_id": "sec_2",
+          "section_path": "2. Materials and Methods",
+          "title": "Materials and Methods",
+          "level": 1,
+          "order_index": 1,
+          "page_range": [2, 2],
+          "argument_role": "experimental_setup"
+        },
+        {
+          "section_id": "sec_3",
+          "section_path": "3. Results",
+          "title": "Results",
+          "level": 1,
+          "order_index": 2,
+          "page_range": [3, 3],
+          "argument_role": "main_findings"
+        },
+        {
+          "section_id": "sec_4",
+          "section_path": "4. Discussion and Limitations",
+          "title": "Discussion and Limitations",
+          "level": 1,
+          "order_index": 3,
+          "page_range": [4, 4],
+          "argument_role": "limitations_threats"
+        }
+      ],
+      "section_notes": [
+        {
+          "section_id": "sec_1",
+          "argument_role": "problem_motivation",
+          "summary": "Investigates thermal stability limits of synthetic variant E-42 compared to wild-type buffer controls."
+        },
+        {
+          "section_id": "sec_2",
+          "argument_role": "experimental_setup",
+          "summary": "Evaluated across n=36 buffered replicates at pH 6.8 and 25-45 C."
+        },
+        {
+          "section_id": "sec_3",
+          "argument_role": "main_findings",
+          "summary": "E-42 retained higher activity only under pH 6.5-7.2 and <=40 C; no significant difference appeared at 45 C (p=0.41)."
+        },
+        {
+          "section_id": "sec_4",
+          "argument_role": "limitations_threats",
+          "summary": "Authors note in vitro purified assays omit cellular protease interactions."
+        }
+      ],
+      "fact_ledger": {
+        "anchors": [
+          {
+            "anchor_id": "anc_imrad_01",
+            "doc_id": "synth_imrad_pdf",
+            "section_path": "3. Results",
+            "paragraph_index": 1,
+            "page": 3,
+            "table_id": "Table 1",
+            "row_key": "E-42 (pH 6.8, 37 C)",
+            "col_key": "Relative Activity",
+            "excerpt": "Variant E-42 increased catalytic activity by 34.5% only when maintained at pH 6.5-7.2 and <=40 C (n=36).",
+            "excerpt_language": "en",
+            "match_status": "unique"
+          },
+          {
+            "anchor_id": "anc_imrad_02",
+            "doc_id": "synth_imrad_pdf",
+            "section_path": "3. Results",
+            "paragraph_index": 3,
+            "page": 3,
+            "excerpt": "At 45 C, no statistically significant difference was observed between E-42 and wild type (p=0.41).",
+            "excerpt_language": "en",
+            "match_status": "unique"
+          },
+          {
+            "anchor_id": "anc_imrad_03",
+            "doc_id": "synth_imrad_pdf",
+            "section_path": "4. Discussion and Limitations",
+            "paragraph_index": 2,
+            "page": 4,
+            "excerpt": "All measurements were restricted to purified in vitro buffers without cellular protease competition.",
+            "excerpt_language": "en",
+            "match_status": "unique"
+          }
+        ],
+        "facts": [
+          {
+            "fact_id": "fact_imrad_act",
+            "subject": "Variant E-42",
+            "predicate": "catalytic_activity_gain",
+            "object_or_value": "34.5",
+            "raw_value": "34.5%",
+            "unit": "%",
+            "preconditions": ["pH 6.5-7.2", "temperature <=40 C", "n=36"],
+            "boundaries": ["purified in vitro buffer"],
+            "is_negative_result": false,
+            "evidence_type": "direct_experiment",
+            "evidence_grade": "SUPPORTED",
+            "anchor_ids": ["anc_imrad_01"]
+          },
+          {
+            "fact_id": "fact_imrad_null",
+            "subject": "Variant E-42",
+            "predicate": "catalytic_activity_at_45c",
+            "object_or_value": "no_significant_difference",
+            "raw_value": "p=0.41",
+            "unit": "p-value",
+            "preconditions": ["temperature = 45 C"],
+            "boundaries": ["high temperature inactivation"],
+            "is_negative_result": true,
+            "evidence_type": "direct_experiment",
+            "evidence_grade": "SUPPORTED",
+            "anchor_ids": ["anc_imrad_02"]
+          }
+        ]
+      },
+      "alias_map": [
+        {
+          "canonical_term": "Synthetic Variant E-42",
+          "aliases": ["E-42", "Variant E-42"],
+          "definition_anchor_id": "anc_imrad_01",
+          "scope": "document_local"
+        }
+      ],
+      "conflicts": [],
+      "paper_cards": [
+        {
+          "card_id": "card_synth_imrad_01",
+          "doc_id": "synth_imrad_pdf",
+          "bibliographic_meta": {
+            "title": "Synthetic IMRaD Example: Enzyme Activity Under Controlled pH and Temperature",
+            "authors": ["Synthetic Author A"],
+            "year": 2025,
+            "venue_or_source": "Synthetic Benchmark",
+            "identifier": "synthetic:imrad-01"
+          },
+          "genre": "imrad_experimental",
+          "genre_confidence": "high",
+          "core_dimensions": {
+            "research_question": {"text": "Does Variant E-42 improve activity without losing thermal stability?", "anchor_ids": ["anc_imrad_01"], "evidence_grade": "SUPPORTED"},
+            "core_contributions": [{"text": "Demonstrates conditional +34.5% activity gain within pH 6.5-7.2 and <=40 C.", "anchor_ids": ["anc_imrad_01"], "evidence_grade": "SUPPORTED"}],
+            "study_objects_or_data": {"text": "n=36 purified in vitro buffered enzyme replicates.", "anchor_ids": ["anc_imrad_01"], "evidence_grade": "SUPPORTED"},
+            "method_and_conditions": {"text": "Controlled buffer assay across pH 6.5-7.2 and 25-45 C.", "preconditions": ["pH 6.5-7.2", "<=40 C"], "anchor_ids": ["anc_imrad_01"], "evidence_grade": "SUPPORTED"},
+            "key_findings": [
+              {
+                "finding_id": "kf_imrad_1",
+                "text": "Variant E-42 improved activity by 34.5% specifically under pH 6.5-7.2 and <=40 C (n=36 in vitro buffer).",
+                "fact_ids": ["fact_imrad_act"],
+                "anchor_ids": ["anc_imrad_01"],
+                "retained_conditions": ["pH 6.5-7.2", "temperature <=40 C", "n=36", "purified in vitro buffer"],
+                "evidence_grade": "SUPPORTED",
+                "conflict_flag": false,
+                "scope_checks": {"subject_ok": true, "condition_ok": true, "domain_or_sample_ok": true, "metric_or_unit_ok": true, "polarity_ok": true}
+              }
+            ],
+            "negative_or_null_results": [
+              {
+                "text": "At 45 C, E-42 showed no statistically significant advantage over wild type (p=0.41).",
+                "fact_ids": ["fact_imrad_null"],
+                "anchor_ids": ["anc_imrad_02"],
+                "evidence_grade": "SUPPORTED"
+              }
+            ],
+            "limitations": {
+              "author_stated": [
+                {"text": "Purified in vitro setup excludes cellular protease degradation.", "anchor_ids": ["anc_imrad_03"], "evidence_grade": "SUPPORTED"}
+              ],
+              "reviewer_identified": []
+            },
+            "reproducibility_availability": {"code_or_data": "Buffer recipe reported", "status": "partial", "anchor_ids": ["anc_imrad_01"]}
+          },
+          "genre_extensions": {
+            "study_design": {"status": "present", "summary": "Controlled replicate comparison (n=36)", "anchor_ids": ["anc_imrad_01"]},
+            "ablation_summary": {"status": "not_applicable", "reason": "IMRaD experimental biochemistry assay rather than ML component ablation."}
+          }
+        }
+      ],
+      "knowledge_items": [
+        {
+          "item_id": "ki_imrad_01",
+          "doc_id": "synth_imrad_pdf",
+          "canonical_claim": "Synthetic Variant E-42 yields +34.5% catalytic activity only at pH 6.5-7.2 and <=40 C in vitro.",
+          "topic_tags": ["biocatalysis", "thermal-boundary"],
+          "method_category": "controlled_enzyme_assay",
+          "entities_concepts": ["Synthetic Variant E-42"],
+          "preconditions": ["pH 6.5-7.2", "temperature <=40 C", "n=36"],
+          "boundaries": ["purified in vitro buffer"],
+          "evidence_type": "direct_experiment",
+          "evidence_grade": "SUPPORTED",
+          "fact_ids": ["fact_imrad_act"],
+          "anchor_ids": ["anc_imrad_01"],
+          "scope_checks": {"subject_ok": true, "condition_ok": true, "domain_or_sample_ok": true, "metric_or_unit_ok": true, "polarity_ok": true},
+          "conflict_flag": false,
+          "conflict_ref_ids": [],
+          "unstated_disclosed": false,
+          "verifiability_level": "hybrid_machine_and_human"
+        }
+      ]
+    },
+    "theoretical_derivation": {
+      "case_id": "synthetic_demo_theory_02",
+      "status": "ok",
+      "sources": [
+        {
+          "doc_id": "synth_theory_pdf",
+          "title": "Synthetic Theory Example: Bounded-Lipschitz Convergence Under Convexity",
+          "pages_read": [1, 2, 3]
+        }
+      ],
+      "uncertainty": [],
+      "change_log": [
+        "Detected genre=theoretical_derivation; marked experimental/ablation slots as not_applicable."
+      ],
+      "native_outline": [
+        {
+          "section_id": "sec_1",
+          "section_path": "1. Assumptions and Notation",
+          "title": "Assumptions and Notation",
+          "level": 1,
+          "order_index": 0,
+          "page_range": [1, 1],
+          "argument_role": "hypothesis_assumptions"
+        },
+        {
+          "section_id": "sec_2",
+          "section_path": "2. Main Theorem and Proof",
+          "title": "Main Theorem and Proof",
+          "level": 1,
+          "order_index": 1,
+          "page_range": [2, 2],
+          "argument_role": "formal_derivation"
+        },
+        {
+          "section_id": "sec_3",
+          "section_path": "3. Non-Convex Counterexample",
+          "title": "Non-Convex Counterexample",
+          "level": 1,
+          "order_index": 2,
+          "page_range": [3, 3],
+          "argument_role": "error_failure_analysis"
+        }
+      ],
+      "section_notes": [
+        {
+          "section_id": "sec_1",
+          "argument_role": "hypothesis_assumptions",
+          "summary": "Assumes L-smoothness and mu-strong convexity on a compact domain."
+        },
+        {
+          "section_id": "sec_2",
+          "argument_role": "formal_derivation",
+          "summary": "Theorem 1 establishes O(1/T) step convergence under step size eta <= 1/L."
+        },
+        {
+          "section_id": "sec_3",
+          "argument_role": "error_failure_analysis",
+          "summary": "Proposition 2 constructs a non-convex counterexample exhibiting oscillatory divergence."
+        }
+      ],
+      "fact_ledger": {
+        "anchors": [
+          {
+            "anchor_id": "anc_th_01",
+            "doc_id": "synth_theory_pdf",
+            "section_path": "2. Main Theorem and Proof",
+            "page": 2,
+            "equation_id": "Theorem 1",
+            "excerpt": "Assuming L-smoothness and mu-strong convexity with step size eta <= 1/L, iterates achieve O(1/T) convergence.",
+            "excerpt_language": "en",
+            "match_status": "unique"
+          },
+          {
+            "anchor_id": "anc_th_02",
+            "doc_id": "synth_theory_pdf",
+            "section_path": "3. Non-Convex Counterexample",
+            "page": 3,
+            "equation_id": "Prop 2",
+            "excerpt": "When strong convexity fails, step size eta = 1/L produces bounded oscillation rather than convergence.",
+            "excerpt_language": "en",
+            "match_status": "unique"
+          }
+        ],
+        "facts": [
+          {
+            "fact_id": "fact_th_rate",
+            "subject": "Gradient scheme",
+            "predicate": "convergence_rate",
+            "object_or_value": "O(1/T)",
+            "preconditions": ["L-smoothness", "mu-strong convexity", "step size eta <= 1/L"],
+            "boundaries": ["fails without strong convexity"],
+            "is_negative_result": false,
+            "evidence_type": "formal_derivation",
+            "evidence_grade": "SUPPORTED",
+            "anchor_ids": ["anc_th_01"]
+          },
+          {
+            "fact_id": "fact_th_counter",
+            "subject": "Gradient scheme",
+            "predicate": "non_convex_behavior",
+            "object_or_value": "oscillatory_divergence",
+            "preconditions": ["strong convexity absent"],
+            "boundaries": ["counterexample boundary"],
+            "is_negative_result": true,
+            "evidence_type": "formal_derivation",
+            "evidence_grade": "SUPPORTED",
+            "anchor_ids": ["anc_th_02"]
+          }
+        ]
+      },
+      "alias_map": [],
+      "conflicts": [],
+      "paper_cards": [
+        {
+          "card_id": "card_synth_theory_02",
+          "doc_id": "synth_theory_pdf",
+          "bibliographic_meta": {
+            "title": "Synthetic Theory Example: Bounded-Lipschitz Convergence Under Convexity",
+            "authors": ["Synthetic Author B"],
+            "year": 2025,
+            "venue_or_source": "Synthetic Benchmark",
+            "identifier": "synthetic:theory-02"
+          },
+          "genre": "theoretical_derivation",
+          "genre_confidence": "high",
+          "core_dimensions": {
+            "research_question": {"text": "What smoothness and convexity assumptions guarantee O(1/T) convergence?", "anchor_ids": ["anc_th_01"], "evidence_grade": "SUPPORTED"},
+            "core_contributions": [{"text": "Proves O(1/T) rate under L-smoothness, mu-strong convexity, and eta <= 1/L, plus explicit non-convex counterexample.", "anchor_ids": ["anc_th_01", "anc_th_02"], "evidence_grade": "SUPPORTED"}],
+            "study_objects_or_data": {"text": "Purely analytical optimization functions on compact domains.", "anchor_ids": ["anc_th_01"], "evidence_grade": "SUPPORTED"},
+            "method_and_conditions": {"text": "First-order iterate recursion requiring L-smoothness and mu-strong convexity.", "preconditions": ["L-smoothness", "mu-strong convexity"], "anchor_ids": ["anc_th_01"], "evidence_grade": "SUPPORTED"},
+            "key_findings": [
+              {
+                "finding_id": "kf_th_1",
+                "text": "Achieves O(1/T) convergence assuming L-smoothness, mu-strong convexity, and step size eta <= 1/L.",
+                "fact_ids": ["fact_th_rate"],
+                "anchor_ids": ["anc_th_01"],
+                "retained_conditions": ["L-smoothness", "mu-strong convexity", "step size eta <= 1/L", "fails without strong convexity"],
+                "evidence_grade": "SUPPORTED",
+                "conflict_flag": false,
+                "scope_checks": {"subject_ok": true, "condition_ok": true, "domain_or_sample_ok": true, "metric_or_unit_ok": true, "polarity_ok": true}
+              }
+            ],
+            "negative_or_null_results": [
+              {
+                "text": "Counterexample shows oscillatory failure when strong convexity is violated.",
+                "fact_ids": ["fact_th_counter"],
+                "anchor_ids": ["anc_th_02"],
+                "evidence_grade": "SUPPORTED"
+              }
+            ],
+            "limitations": {
+              "author_stated": [
+                {"text": "Convergence guarantee breaks down without strong convexity.", "anchor_ids": ["anc_th_02"], "evidence_grade": "SUPPORTED"}
+              ],
+              "reviewer_identified": []
+            },
+            "reproducibility_availability": {"code_or_data": "Full proofs in Section 2-3", "status": "available", "anchor_ids": ["anc_th_01"]}
+          },
+          "genre_extensions": {
+            "axioms_and_assumptions": {"status": "present", "summary": "L-smoothness, mu-strong convexity, eta <= 1/L", "anchor_ids": ["anc_th_01"]},
+            "ablation_summary": {"status": "not_applicable", "reason": "Purely theoretical derivation paper without empirical ablation experiments."}
+          }
+        }
+      ],
+      "knowledge_items": [
+        {
+          "item_id": "ki_th_01",
+          "doc_id": "synth_theory_pdf",
+          "canonical_claim": "First-order scheme converges at O(1/T) under L-smoothness, mu-strong convexity, and eta <= 1/L.",
+          "topic_tags": ["optimization-theory", "convergence-bounds"],
+          "method_category": "convex_optimization_proof",
+          "entities_concepts": ["Gradient scheme"],
+          "preconditions": ["L-smoothness", "mu-strong convexity", "step size eta <= 1/L"],
+          "boundaries": ["fails without strong convexity"],
+          "evidence_type": "formal_derivation",
+          "evidence_grade": "SUPPORTED",
+          "fact_ids": ["fact_th_rate"],
+          "anchor_ids": ["anc_th_01"],
+          "scope_checks": {"subject_ok": true, "condition_ok": true, "domain_or_sample_ok": true, "metric_or_unit_ok": true, "polarity_ok": true},
+          "conflict_flag": false,
+          "conflict_ref_ids": [],
+          "unstated_disclosed": false,
+          "verifiability_level": "hybrid_machine_and_human"
+        }
+      ]
+    }
+  },
+  "synthetic_adversarial_examples": [
+    {
+      "scenario": "summary_qualifier_dropped",
+      "description": "Summary finding strips preconditions (pH 6.5-7.2, <=40 C) from conditioned fact and flattens it into a universal claim.",
+      "expected_blocking_codes": ["SUMMARY_QUALIFIER_DROPPED"]
+    },
+    {
+      "scenario": "silent_conflict_overwrite",
+      "description": "Two facts share subject/predicate/preconditions with incompatible values (12.0% vs 15.0%) without CONFLICT_FLAG.",
+      "expected_blocking_codes": ["SILENT_CONFLICT_OVERWRITE"]
+    },
+    {
+      "scenario": "anchor_page_mismatch_and_unanchored_supported",
+      "description": "Claim marked SUPPORTED lacks anchor or cites wrong page number relative to extracted source pages.",
+      "expected_blocking_codes": ["ANCHOR_PAGE_MISMATCH", "UNANCHORED_SUPPORTED_CLAIM"]
+    },
+    {
+      "scenario": "unstated_inference_disguised_as_supported",
+      "description": "Plausible extrapolation outside paper text placed in key_findings without unstated_disclosed or flagged as SUPPORTED without anchor.",
+      "expected_blocking_codes": ["UNSTATED_CLAIM_DISGUISED"]
+    }
+  ]
+}
