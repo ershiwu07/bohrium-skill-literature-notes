@@ -533,3 +533,50 @@ def test_real_pdf_generalized_layout_heading_table_and_anchor_fixes(tmp_path: Pa
     norm.atomic_write_json(s2_path, src2)
     rc = vn.main(["--result", str(rec_path), "--source", str(s1_path), "--source", str(s2_path)])
     assert rc == 0
+
+
+def test_v25_letter_appendix_chinese_scope_and_audit_batch_cli_auto_report(tmp_path: Path) -> None:
+    """Verify backmatter lettered appendix headings, natural Chinese scope clauses, and audit_batch CLI auto-report."""
+    # 1. Backmatter-aware lettered appendix heading scan (positive + negative author-initial & pre-ref guards)
+    pages = {
+        "1": "1. Introduction\nA. Smith reported earlier optimization behavior.\n",
+        "10": (
+            "References\n"
+            "[1] A. Krizhevsky, I. Sutskever, and G. Hinton.\n"
+            "A. Object Detection Baselines\n"
+            "A.1 Hyperparameters\n"
+            "B. Ablation Details\n"
+        ),
+    }
+    headings = sp.extract_candidate_headings(pages)
+    names = [h["heading_original"] for h in headings]
+    assert names == ["1. Introduction", "References", "A. Object Detection Baselines", "A.1 Hyperparameters", "B. Ablation Details"]
+    assert next(h for h in headings if h["heading_original"] == "A. Object Detection Baselines")["level"] == 1
+    assert next(h for h in headings if h["heading_original"] == "A.1 Hyperparameters")["level"] == 2
+
+    # 2. Natural Chinese conditional framing ('在 ... 下') accepted without over-flagging, universal claims still blocked
+    rec = _load_example()
+    rec["paper_cards"][1]["comparison"]["core_findings"][0]["text"] = "在极限宽度的神经正切核近似（无训练阶段重参数）下，核函数保持常数。"
+    rec["knowledge_items"][1]["statement_zh"] = "在渐近无限宽度设定下，NTK 收敛到显式极限核并保持常数。"
+    rep_natural = vn.verify_notes_bundle(rec)
+    assert rep_natural.ok
+    assert not any(r.code == "QUALIFIER_RISK" for r in rep_natural.risks)
+
+    for univ_claim in ("NTK 在所有情况下始终保持常数。", "NTK 在训练中始终保持确定性常数。"):
+        rec_bad = copy.deepcopy(rec)
+        rec_bad["knowledge_items"][1]["qualifiers"] = []
+        rec_bad["knowledge_items"][1]["statement_zh"] = univ_claim
+        rec_bad["knowledge_items"][1]["statement_original"] = "NTK stays constant unconditionally."
+        assert "UNFLAGGED_QUALIFIER_DROP" in {e.code for e in vn.verify_notes_bundle(rec_bad).blocking_errors}
+
+    # 3. audit_batch --build-packet CLI runs verify_notes_bundle automatically even when flags[] has no QUALIFIER_RISK
+    rec_risk = _load_example()
+    rec_risk["paper_cards"][1]["comparison"]["core_findings"][0]["text"] = "NTK 收敛到极限核并保持不变。"
+    assert rec_risk["knowledge_items"][1]["flags"] == []
+    res_file = tmp_path / "res_risk.json"
+    pkt_file = tmp_path / "pkt_risk.json"
+    norm.atomic_write_json(res_file, rec_risk)
+    assert ab.main(["--build-packet", "--result", str(res_file), "--out", str(pkt_file)]) == 0
+    pkt = norm.read_json_strict(pkt_file)
+    assert "comparison:paper:ntk:core_findings:0" in pkt["expected_claim_ids"]
+    assert "ki:transformer:architecture" not in pkt["expected_claim_ids"]

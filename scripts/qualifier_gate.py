@@ -20,7 +20,7 @@ _CONDITIONAL_SCOPE_RE = re.compile(
     r"\blimited\s+to\b|\brestricted\s+to\b|\bsubject\s+to\b|\bfails?\s+(?:when|if|to)\b|"
     r"\bno\s+(?:statistically\s+)?significant\b|\bmay\s+not\b|\btrade-?off\b|"
     r"仅当|仅在|只有在|当且仅当|前提|假设|除非|除了|限定|受限于|"
-    r"在[^。；，]{1,24}(?:条件下|前提下|情况下|范围内|极限下|假设下|阈值下|亚组中|人群中|样本中|阶段内)|"
+    r"在(?!所有|全部|任何|一切)[^。；，]{1,36}(?:条件下|前提下|情况下|范围内|极限下|假设下|阈值下|设置下|配置下|协议下|测试下|基准下|环境下|规模下|方案下|亚组中|人群中|样本中|数据集中|测试集上|基准上|阶段内|下)|"
     r"当[^。；，]{1,24}时|无显著|未见显著|未见|不适用|失效|代价|权衡)",
     re.IGNORECASE,
 )

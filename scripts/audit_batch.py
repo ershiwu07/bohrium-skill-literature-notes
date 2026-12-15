@@ -481,7 +481,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     record = read_json_strict(args.result)
 
     if args.build_packet:
-        packet = build_review_packet(record, only_high_risk=not args.all_pending)
+        report = None
+        if not args.all_pending:
+            try:
+                from .verify_notes import verify_notes_bundle
+            except ImportError:
+                from verify_notes import verify_notes_bundle
+            report = verify_notes_bundle(record)
+        packet = build_review_packet(record, report, only_high_risk=not args.all_pending)
         if args.out:
             atomic_write_json(args.out, packet)
         if args.json or not args.out:

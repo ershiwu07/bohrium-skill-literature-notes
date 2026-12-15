@@ -27,13 +27,15 @@ except ImportError:
     from normalize import atomic_write_json
     from structure_mapper import route_document_type
 
-EXTRACTION_VERSION = "2.4.0"
+EXTRACTION_VERSION = "2.5.0"
 
 _MD_HEADING_RE = re.compile(r"^(#{1,4})\s+(.{2,90})$")
 _ROMAN_HEADING_PART = r"(?:XII|XI|IX|X|VIII|VII|VI|IV|V|III|II|I)\."
 _NUM_HEADING_RE = re.compile(
     rf"^((?:\d+(?:\.\d+){{0,3}}|{_ROMAN_HEADING_PART}|Appendix\s+[A-Z0-9]+))\.?\s+([A-Za-z\u4e00-\u9fff][^\n]{{1,80}})$"
 )
+_LETTER_APPENDIX_RE = re.compile(r"^([A-Z](?:\.\d{1,2}\.?|\.)\s+)([A-Z\u4e00-\u9fff][^\n]{1,65})$")
+_BACKMATTER_CUE_RE = re.compile(r"^(?:references|bibliography|appendix|appendices|acknowledg(?:e)?ments?|参考文献|附录)\b", re.IGNORECASE)
 _COMMON_STANDALONE_HEADINGS: frozenset[str] = frozenset({
     "abstract", "introduction", "background", "related work", "methods", "materials and methods",
     "methodology", "experimental setup", "experiments", "results", "discussion", "limitations",
@@ -317,6 +319,7 @@ def extract_candidate_headings(pages: Mapping[str, str]) -> list[dict[str, Any]]
     headings: list[dict[str, Any]] = []
     seen: set[tuple[str, int]] = set()
     order = 0
+    seen_backmatter = False
     for page_key in sorted(pages, key=lambda k: int(k) if str(k).isdigit() else 0):
         page_num = int(page_key) if str(page_key).isdigit() else 1
         for raw_line in str(pages[page_key]).splitlines():
@@ -347,9 +350,21 @@ def extract_candidate_headings(pages: Mapping[str, str]) -> list[dict[str, Any]]
             elif line.casefold().rstrip(":：") in _COMMON_STANDALONE_HEADINGS:
                 level = 1
                 heading_text = line.rstrip(":：")
+            elif seen_backmatter and (app := _LETTER_APPENDIX_RE.match(line)):
+                prefix = app.group(1).strip().rstrip(".")
+                title_part = app.group(2)
+                if (
+                    not any(ch in line for ch in (",", ";", "[", "=", "%"))
+                    and not line.endswith((".", "-", "("))
+                    and re.search(r"[A-Za-z]{3,}|[\u4e00-\u9fff]{2,}", title_part)
+                ):
+                    level = min(4, prefix.count(".") + 1)
+                    heading_text = line
 
             if level is not None and (heading_text, page_num) not in seen:
                 seen.add((heading_text, page_num))
+                if _BACKMATTER_CUE_RE.match(heading_text) or heading_text.casefold().startswith("appendix"):
+                    seen_backmatter = True
                 headings.append({
                     "heading_original": heading_text,
                     "level": level,

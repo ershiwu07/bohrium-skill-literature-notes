@@ -32,13 +32,12 @@
 
 ## 好效果｜当前验证与评测计划（诚实披露边界）
 
-- **v2.4 本地确定性测试与真实 PDF 解析-核验闭环已完成**：
-  - **自动化回归全绿**：`pytest -v` **38 / 38 通过**（零失败、零跳过），涵盖 [test_verify_notes.py](tests/test_verify_notes.py)、[test_adversarial_cases.py](tests/test_adversarial_cases.py) 与 [test_fia_generalized.py](tests/test_fia_generalized.py)（含 `ADV-01`–`ADV-05`、九类非法 fixture、六类边界降级、FIA 泛化机制、同精度相邻数值拦截/`EXACT_VALUE` 及真实 PDF 回归）；
-  - **跨论文示例与提交包预检**：`verify_notes.py --result references/paper_knowledge.example.json --json` 退出码 `0`（`blocking=0 / risk=0 / warning=0`, `qualifier_retention_rate=1.0`）；`verify_notes.py --preflight .` 返回 `[PASS]`（全 UTF-8 纯文本、无二进制/符号链接/凭证、`file_count=26 / 50`、`total_bytes=338,874 字节 / 2 MB`）；
-  - **真实公开 OA 论文 PDF 实测闭环**（本地针对 `source_parser.py -> verify_notes.py --project` 实测，已用 `x_tolerance=1.5`、单双栏中缝判别、竖排边栏水印过滤、`booktabs` 无竖线三线表列分裂、复合连字符换行回退与多源 `--source` 验证）：
-    - *Attention Is All You Need*（arXiv `1706.03762`, 15 页）：`CS_ML_METHOD_ABLATION`（0.79）、0 个误报多栏页、25 个原生标题、三线表/热力图噪框过滤后保留核心参数表；
-    - *Neural Tangent Kernel*（arXiv `1806.07572`, 19 页）：`THEORY_DERIVATION`（0.95）、24 个原生标题、无图框误抓；
-    - *Deep Residual Learning*（arXiv `1512.03385`, 12 页双栏）与 *DuckDB*（SIGMOD 2019, 4 页双栏）：双栏顺序重排 0 误报，SIGMOD 7 / 7 原生章节精确对齐；
-    - 以上解析包接入 Schema 1.0.0 跨论文笔记后，经 `verify_notes.py --source ... --source ... --case ... --project ...` 实测 `blocking=0`，唯一跨语种 `QUALIFIER_RISK` 经隔离白名单精准定位，并完成动态 `output_contract` 原子导出。
+- **v2.5 本地确定性测试、真实 PDF 闭环与未见论文配对实测已完成**：
+  - **自动化回归全绿**：`pytest -v` **39 / 39 通过**（零失败、零跳过），涵盖 [test_verify_notes.py](tests/test_verify_notes.py)、[test_adversarial_cases.py](tests/test_adversarial_cases.py) 与 [test_fia_generalized.py](tests/test_fia_generalized.py)（含 `ADV-01`–`ADV-05`、九类非法 fixture、六类边界降级、FIA 泛化机制、同精度相邻数值拦截/`EXACT_VALUE`、真实 PDF 回归及附录字母节/自然中文限定语/批量包 CLI 自动验审回归）；
+  - **跨论文示例与提交包预检**：`verify_notes.py --result references/paper_knowledge.example.json --json` 退出码 `0`（`blocking=0 / risk=0 / warning=0`, `qualifier_retention_rate=1.0`）；`verify_notes.py --preflight .` 返回 `[PASS]`（全 UTF-8 纯文本、无二进制/符号链接/凭证、`file_count <= 50`、`total_bytes < 400 KB << 2 MB`）；
+  - **未见真实双栏 PDF 配对 A/B 实测**（`arXiv:1512.03385`, He et al. 2015, 同模型 `flash`、同 `case.json`/`task.md`）：
+    - **Baseline Arm**：用时 193.4s，满足 7 键动态契约，但自造非标内部字段且引用原文仅 **52/73（71.2%）** 可在提取原文中直接复核命中；不过 Baseline 细心指出了正文引用“COCO 分割细节见附录”但附录 A–C 缺分割章节的缺口；
+    - **Skill Arm**：用时 272.0s（远低于 900s 预算），通过 `verify_notes.py --project` 一次性导出并终检（`blocking=0 / risk=0`），产出完整 `parent_id`/`order`/35 类 `argument_roles`、`fact_ledger=19`、`derivation_count=2`（`Decimal` 验算通过）与 **49/49（100%）** 带 Unicode codepoint 偏移的 `unique` 原文锚点（实测暴露的附录标题、中文“在……下”限定语与 `audit_batch` CLI 自动建包 3 项摩擦已在 v2.5 一并通用修复）。
+  - **四篇真实公开 OA PDF 端到端解析核验**（Vaswani 2017 `CS_ML_METHOD_ABLATION` 0.79、Jacot 2018 `THEORY_DERIVATION` 0.95、ResNet 2015、SIGMOD 2019 DuckDB 7/7 章节对齐，以及 Vaswani+Jacot 多源 `--source` 与 `--project` 原子导出闭环）均已在本地通过。
 - **尚未运行的端到端对照评测（`[待本地验证]`，严禁编造分数）**：
-  - 完整 LLM 智能体双臂对照实验（四篇真实 OA 论文上的 **Baseline Agent vs Skill Agent** 与四项核心消融：`w/o native structure`、`w/o qualifier gate`、`w/o anchor whitelist`、`w/o alias/conflict module`），以及官方 Harbor 容器 3 案例 × 3 次重复评测尚未执行（等待在线提交与评测流水线触发），评测方案见 [references/eval_protocol.md](references/eval_protocol.md)。
+  - 全量四篇固定对照论文与四项消融实验（`w/o native structure`、`w/o qualifier gate`、`w/o anchor whitelist`、`w/o alias/conflict module`），以及官方 Harbor 容器 3 案例 × 3 次重复评测尚未执行（等待在线提交与评测流水线触发），评测方案见 [references/eval_protocol.md](references/eval_protocol.md)。

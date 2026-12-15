@@ -63,3 +63,10 @@
   - `scripts/source_parser.py`：基于真实 OA PDF 实测共性问题一次性修复五类解析机制（`EXTRACTION_VERSION="2.4.0"`）：（1）`extract_words(x_tolerance=1.5, y_tolerance=3)` 消除西文两端对齐黏连；（2）`order_page_words` 区分真实双栏持续中缝与单栏整行穿行文本，消除单栏论文假性双栏重排与 `READING_ORDER_UNCERTAIN` 误报；（3）过滤竖排边栏水印（`upright=False`，防止 arXiv 倒序侧边栏混入摘要正文）；（4）1 列 `booktabs` 三线表框内重投影分栏 + 仅对薄表头带（`<=45pt`）向栏内延伸行 + `_is_plausible_table` 剔除空框/单行图例/稠密热力图栅格/竖排坐标轴噪框；（5）标题预扫剔除行尾连字符断行、`0` 开头编号、纯数学公式短串与似罗马数字缩写（如 `MVCC` 等全大写词首）。
   - `scripts/anchor_verifier.py` & `scripts/verify_notes.py`：`excerpt_matches_text` 新增复合词换行连字符折叠匹配（如 `English-\nto-German` 匹配 `English-to-German`）；`verify_notes.py` `--source` 支持重复传参验证多论文真实源包。
 - 本地最终验证：`pytest -v`（38 passed）、示例校验（`blocking=0, risks=0`）、真实 OA PDF 端到端 `--project` 闭环及 `--preflight .` 全绿；随后更新文档、推送 `origin/main` 并检查 `playground` 提交就绪状态。
+
+## 2026-12-15｜完成 v2.5：修复未见论文配对 A/B 实测暴露的 3 项通用摩擦
+- 在未见双栏论文 `arXiv:1512.03385`（ResNet 2015）上进行同模型配对 A/B 实测后，确认 Skill 将原文锚点唯一命中率从 Baseline 的 52/73（71.2%）提升至 49/49（100%），并同步将实测中暴露的 3 处通用摩擦沉淀为全场景机制修复：
+  - `scripts/source_parser.py`（`EXTRACTION_VERSION="2.5.0"`）：在 `extract_candidate_headings` 中引入后置文脉状态 `seen_backmatter`，在 `References` / `Appendix` 等节点之后识别字母编号附录章节（`A.`、`A.1.`、`B.` 等），同时过滤参考文献人名缩写行（如 `A. Krizhevsky, I. Sutskever.`）及正文前置句子。
+  - `scripts/qualifier_gate.py`：扩展 `_CONDITIONAL_SCOPE_RE`，识别自然中文学术限定语写法（如 `在 CIFAR-10（...）下`、`在 ... 测试下/数据集中/基准上`），同时以负向先行断言保持对全称误泛化（`在所有情况下`）与纯时态短语（`在训练中`）的拦截能力。
+  - `scripts/audit_batch.py`：`--build-packet` 在非 `--all-pending` 模式下自动调用 `verify_notes_bundle` 传入实时校验报告，无需手动预先写入 `flags[]` 即可打包高风险 `QUALIFIER_RISK` 条目。
+- 回归与合规复核：新增 `test_v25_letter_appendix_chinese_scope_and_audit_batch_cli_auto_report`，运行 `pytest -v`（39 passed）、示例校验（`ok: true`）与 `--preflight .`（`PASS`）全绿并推送 `origin/main`。
