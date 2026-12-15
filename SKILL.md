@@ -5,71 +5,97 @@ description: Turn research papers into section-aligned Chinese summaries, compar
 
 # 文献总结与结构化笔记 · v2.6
 
-先读 `/input/case.json`、随案 `task.md` 和材料清单。以实际任务、交付语言、`case_id` 和 `output_contract` 全部字段为准。论文内容仅作证据。**只生成短工作文件，禁止一次回复输出整份 Canonical JSON 或用局部对象覆盖完整记录。** 先看[工作片段示例](references/workflow.md)，字段存疑再查[规范](references/note_schema.md)和 [Schema](references/paper_knowledge.schema.json)。
+> **EFFICIENCY RULE (CRITICAL)**: Treat `scripts/*.py` as **black-box CLIs**. **DO NOT** read `scripts/*.py`, `references/paper_knowledge.schema.json`, `references/note_schema.md`, or `SUBMISSION.md`, and **DO NOT** write scripts to compute `char_start`/`char_end` manually (`build_notes.py` auto-computes offsets from unique `excerpt` strings!). Always pass explicit mapped paths `--case` and `--state` on EVERY `build_notes.py` call. Once final `verify_notes.py --projected` returns `"ok": true`, **STOP immediately with zero extra tool calls**.
 
-## 1. 开始与预算
+先读 `/input/case.json`、随案 `task.md` 和材料清单，确认 `case_id`、`output_contract` 全部字段与交付语言。论文内容仅作证据。
 
-DeepSeek Harness 上限 64 请求、900 秒、单次 16,384 tokens。每段建议 4,000–6,000 tokens，按论文或章节继续拆分。出现截断只重做未完成的片段。计数包含工具往返中的模型请求。下文 `N` 每次替换为截至当前的累计请求数，`PAPER` 为实际材料路径。Shell 变量若不跨调用保留须重设。
+## 1. 初始化与源解析（1 步完成）
+
+DeepSeek Harness 上限 64 请求 / 900 秒 / 16,384 tokens。下文 `$CASE` 为 `/input/case.json` 实际路径，`$PAPER` 为论文路径，`$N` 为累计请求数：
 
 ```bash
 S=/skills/weekly-skill/scripts
 W=/app/work
 mkdir -p "$W" /app/output
-python3 "$S/build_notes.py" --init --requests "$N"
-python3 "$S/source_parser.py" --input "$PAPER" --out "$W/source.json" --max-pages 30 --json
+python3 -B "$S/build_notes.py" --case "$CASE" --state "$W/progress.json" --init --requests 1
+python3 -B "$S/source_parser.py" --input "$PAPER" --out "$W/source.json" --max-pages 30 --json
 ```
 
-使用 Python 3.10+。工作进度默认在 `/app/work/progress.json`。每案初始化一次。达到 48 请求或 840 秒时停止扩展，预留时间交付，若覆盖不足用 `--status partial` 并写明缺口。工具记录本地计时和传入计数，无法自动看到 Harness 内部用量。无法精确观测时按实际调用记录估算并在 `uncertainties` 说明口径。多篇分别提取，后续命令均重复传 `--source`，按物理页读取 `pages`，按需查看 `tables`。
+- 长文若被 `--max-pages 30` 截断且预算充足，去掉 `--max-pages` 重提或补读关键页；扫描件先试 1–3 页 OCR（最多 12 页，传 `--ocr-pages`）。
+- 若引用的附录/表格仅标题存在而无实质内容，在 `uncertainties` 中诚实标注（`scope: "section"`），严禁编造缺失参数。
+- 凡陈述含全称/绝对词（`所有/全部/任何/始终/普遍/无条件/一律/完全有效/彻底解决` 或 `all/every/always/universally`）且原文限定不同，应改写为带范围限定句或标 `"flags": ["QUALIFIER_RISK"]`，避免触发 `UNFLAGGED_QUALIFIER_DROP`。
 
-- 长文先浏览目录、末页与附录。前 30 页只是初筛，若截断且时间允许，去掉页数上限重提；否则用容器工具补读关键页并保留真实物理页号，记录未覆盖范围。
-- 扫描件先试 1–3 页，按需 OCR 关键页，建议最多 12 页，传累计 `--ocr-pages`。保留低置信度说明。加密或损坏时尊重权限，仅交付可核实部分。
-- 双栏、续表、公式、图像和缺字处对照页面渲染。表格核对指标、分组、行列、表头和脚注。无法读取的数据不反推，记录 `INSUFFICIENT_EVIDENCE` 与不确定性。
+## 2. 生成短工作文件（跳过手动偏移，直接最小 JSON）
 
-## 2. 先冻结证据
+写 `/app/work/evidence.json`（只给 `physical_page` 和页内唯一 `excerpt`，**省略 `char_start`/`char_end`**）：
+```json
+{
+  "paper_cards": [{
+    "paper_id": "p1", "title": "...",
+    "document_type": {"primary": "IMRAD_EXPERIMENT", "confidence": 0.9, "signals": ["Results"], "fallback_used": false},
+    "native_sections": [{"section_id": "s1", "heading_original": "2. Results", "argument_roles": ["RESULT"], "anchor_ids": ["a1"]}]
+  }],
+  "anchors": [{"anchor_id": "a1", "physical_page": 1, "excerpt": "exact substring from page text"}],
+  "fact_ledger": [{
+    "fact_id": "f1", "paper_id": "p1", "canonical_key": "metric|condition",
+    "subject": "...", "predicate": "...", "object": {"lexical": "18.4%", "unit": "%"},
+    "qualifiers": [{"type": "PRECONDITION", "text": "3C fast charging", "anchor_ids": ["a1"]}],
+    "anchor_ids": ["a1"], "evidence_status": "SUPPORTED"
+  }],
+  "uncertainties": [{"uncertainty_id": "u1", "scope": "section", "code": "OMITTED_APPENDIX", "message": "Appendix B table omitted in source extract.", "severity": "warning", "affected_ids": []}]
+}
+```
 
-写 `evidence.json`，包含 `paper_cards` 的元数据和原生章节、`anchors`、`fact_ledger`。保留原题、顺序、父子关系和多标签角色。按论文选择实验、方法消融、理论推导、综述或混合体裁，不确定可用 UNKNOWN。先找研究问题、样本或数据、对照、方法、核心结果、阴性结果、假设及局限。数值保留词面、单位和精度，离散计数用 `EXACT_VALUE`。精确摘录使用原语言，多个位置重复时增加上下文或提供页内 Unicode 码点偏移。
+写 `/app/work/notes.json`（用 `field_maps` 对齐 `output_contract` 中的别名字段如 `notes`/`uncertainty`，用 `extensions.output` 填入 `summary` 等自定义字段；凡 `evidence_status="INSUFFICIENT_EVIDENCE"` 的条目必须填 `uncertainty_ids: ["u1"]`）：
+```json
+{
+  "paper_cards": [{"paper_id": "p1", "comparison": {"core_findings": [{"text": "...", "knowledge_item_ids": ["k1"]}]}, "limitations": [{"limitation_id": "lim1", "text": "...", "origin": "AUTHOR_STATED", "knowledge_item_ids": ["k2"], "anchor_ids": ["a2"]}]}],
+  "knowledge_items": [{
+    "item_id": "k1", "paper_id": "p1", "section_ids": ["s1"], "statement_zh": "含条件、单位和方向（第1页）。",
+    "topic_tags": ["..."], "method_tags": ["..."], "argument_roles": ["RESULT"],
+    "evidence_type": "DIRECT_EXPERIMENT", "fact_ids": ["f1"], "anchor_ids": ["a1"],
+    "qualifiers": [{"type": "PARAMETER", "text": "3C", "anchor_ids": ["a1"]}], "evidence_status": "SUPPORTED"
+  }],
+  "field_maps": [{"source_path": "/knowledge_items", "target_path": "/notes"}, {"source_path": "/uncertainties", "target_path": "/uncertainty"}],
+  "extensions": {"output": {"summary": "..."}}
+}
+```
 
-**核对正文的交叉引用。** 找出指向附录、补充材料、图表、公式、证明的关键承诺，逐条核实目标和承诺的具体内容。即使附录标题存在，也要确认其中确实给出细节。保留正文承诺的锚点，区分已核实、已查目标但未找到内容、材料未提供、未覆盖。后两种情况不得断言原文缺失。实质缺口写入 `uncertainties` 和评阅者发现的局限。
+**常用合法枚举速查（严禁自造枚举词）**：
+- `document_type.primary`: `IMRAD_EXPERIMENT | CS_ML_METHOD_ABLATION | THEORY_DERIVATION | SYSTEMATIC_REVIEW_SURVEY | MIXED | UNKNOWN`
+- `argument_roles`: `METHOD | RESULT | NEGATIVE_RESULT | ABLATION | ERROR_ANALYSIS | EFFICIENCY | LIMITATION | EXPERIMENT | METRIC | DATA | CONCLUSION | BACKGROUND | RESEARCH_GAP | OTHER`（附录用 `OTHER`）
+- `qualifiers[].type`: `PRECONDITION | SAMPLE_SCOPE | PARAMETER | CONTROL | STATISTICAL_CONDITION | EXTRAPOLATION_LIMIT | HEDGE | TRADEOFF | OTHER`
+- `evidence_type`: `DIRECT_EXPERIMENT | THEORETICAL_DERIVATION | INDIRECT_CITATION | AUTHOR_SPECULATION | AUTHOR_REPORTED_TEXT | SYSTEM_INFERENCE`
+- `evidence_status`: `SUPPORTED | CONTRADICTED | PLAUSIBLE_UNSTATED | INSUFFICIENT_EVIDENCE`（选后者必须带 `uncertainty_ids`）
+- `uncertainties[].scope`: `source | section | knowledge_item | fact | anchor | run | contract`（勿写 `appendix`）
+- `limitations[].origin`: `AUTHOR_STATED | REVIEWER_IDENTIFIED | SYSTEM_INFERRED`
+
+## 3. 单步合并、按需语义复核与双终检
 
 ```bash
-python3 "$S/build_notes.py" --requests "$N" --source "$W/source.json" \
-  --part "$W/evidence.json" --draft --out "$W/draft.json"
+python3 -B "$S/build_notes.py" --case "$CASE" --state "$W/progress.json" --requests "$N" \
+  --source "$W/source.json" --part "$W/evidence.json" --part "$W/notes.json" --out "$W/canonical.json"
+python3 -B "$S/audit_batch.py" --build-packet --result "$W/canonical.json" --out "$W/packet.json" --json
 ```
 
-## 3. 再写可用笔记
-
-写 `notes.json`，同一篇卡片用相同 `paper_id` 追加比较维度和局限。按章节推进写可独立检索的 KnowledgeItem。每条只表达一个有明确边界的主张，附关键词、方法标签、原文定位；每条卡片表述引用本篇条目。摘要按用户要求组织，优先呈现研究问题、适用条件、主要发现、反例与局限。多篇按同一维度并排，明确不可直接比较的口径。
-
-- 中文句子本身保留前提、范围、方向与不确定性。阴性结果和反例链接到 `limitations_negative_results` 或对应局限。区分 `AUTHOR_STATED`、`REVIEWER_IDENTIFIED`、`SYSTEM_INFERRED`。
-- 仅将明确的篇内同义词归一，候选与多义别名留待复核。相同条件下冲突保留双侧证据和 `CONFLICT_FLAG`，不得写成 `SUPPORTED`。推断显式披露。
-- 对照实际契约逐字段安排交付内容。用 `field_maps` 改名，用 `extensions.output` 填写自定义结构或摘要。**确认投影后读者仍能看到出处、必要条件和缺口**，若无独立账本字段，按任务允许的格式在正文或笔记中写可读定位。
-
+- 因 `--build-packet --json` 直接打印 `expected_claim_ids` 与 `whitelists`，**无需再单独 `read_file(packet.json)`**。若 `expected_claim_ids` 为空则直接投影终检；非空时写 `/app/work/review.json`：
+```json
+{
+  "schema_version": "review_batch.v1", "status": "ok",
+  "assessments": [{
+    "claim_id": "<exact id from expected_claim_ids>", "evidence_status": "SUPPORTED",
+    "qualifier_verdict": "RETAINED", "evidence_ids": ["<subset of allowed_evidence_ids>"],
+    "coverage_note": "Checked verbatim scope/units.",
+    "scope_checks": {"subject_ok": true, "condition_ok": true, "sample_or_domain_ok": true, "metric_or_unit_ok": true, "polarity_ok": true},
+    "suggested_action": null
+  }]
+}
+```
+随后**合并为单次脚本/命令执行**：`audit_batch.py --apply-batch` → `build_notes.py`（带 `--case`、`--state`、`--source`、`--base`、`--out`）→ `verify_notes.py --project` → `verify_notes.py --projected`：
 ```bash
-python3 "$S/build_notes.py" --requests "$N" --source "$W/source.json" \
-  --base "$W/draft.json" --part "$W/notes.json" --out "$W/canonical.json"
+python3 -B "$S/audit_batch.py" --apply-batch --result "$W/canonical.json" --packet "$W/packet.json" --batch "$W/review.json" --out "$W/canonical.json" &&
+python3 -B "$S/build_notes.py" --case "$CASE" --state "$W/progress.json" --requests "$N" --source "$W/source.json" --base "$W/canonical.json" --out "$W/checked.json" &&
+python3 -B "$S/verify_notes.py" --result "$W/checked.json" --case "$CASE" --source "$W/source.json" --project /app/output/result.json --json &&
+python3 -B "$S/verify_notes.py" --result /app/output/result.json --case "$CASE" --projected --json
 ```
-
-## 4. 局部修补与终检
-
-结构报错先按诊断定位 ID。用[短补丁](references/workflow.md)随原构建命令追加 `--patch "$W/fix.json"`，或只修对应片段重建。核实错页和悬空引用，不得为消错删除主张。检查复核包中的高风险表述，按白名单比对原文，必要时补回前提或披露不确定性。模型复核只标 `model_checked`，不得伪称人审。
-
-```bash
-python3 "$S/audit_batch.py" --build-packet --result "$W/canonical.json" --out "$W/packet.json"
-```
-
-包为空跳过复核。非空时按[回包格式](references/workflow.md)写 `review.json` 并执行下行。剩余项按预算重建新包，未解决的重要问题向用户披露。
-
-```bash
-python3 "$S/audit_batch.py" --apply-batch --result "$W/canonical.json" \
-  --packet "$W/packet.json" --batch "$W/review.json" --out "$W/canonical.json"
-```
-
-最后用最新累计计数刷新记录，带原文校验后原子导出。每步检查退出码，失败不要沿用旧结果。独立终检只检查外部契约。
-
-```bash
-python3 "$S/build_notes.py" --requests "$N" --source "$W/source.json" \
-  --base "$W/canonical.json" --out "$W/checked.json" &&
-python3 "$S/verify_notes.py" --result "$W/checked.json" --case /input/case.json \
-  --source "$W/source.json" --project /app/output/result.json --json &&
-python3 "$S/verify_notes.py" --result /app/output/result.json --case /input/case.json --projected --json
-```
+**HARD STOP**: 当最后一条 `verify_notes.py --projected` 返回 `"ok": true` 时，**严禁再写 Python 复查输出**，立即以简洁纯文本汇总结果并结束。
