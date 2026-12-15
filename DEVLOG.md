@@ -56,3 +56,10 @@
   - `scripts/fact_ledger.py` & `scripts/normalize.py` & `scripts/verify_notes.py`（泛化自 FIA `ledger.py`）：暴露通用 `ulp_interval` / `is_percent_like`，新增 6 项白名单 `Decimal` 派生公式（`delta.v1`、`abs_delta.v1`、`rel_change_pct.v1`、`ratio.v1`、`share_pct.v1`、`sum.v1`）与区间传播验算（`derive_decimal`、`verify_derivations`），支持 `extensions.derivations` 算术一致、分母零/跨零保护、单位防混与环检测。
   - `SKILL.md` & `SUBMISSION.md` & `tests/test_fia_generalized.py`：同步文档并新增跨学科单测覆盖全部 3 项机制正反例。
 - 本地验证：`pytest -v`（36 passed）、`verify_notes.py --result references/paper_knowledge.example.json --json`（`ok: true`）与 `verify_notes.py --preflight .`（`PASS`, `file_count=26`）均通过（暂不 `git push` 与 `playground submit`）。
+
+## 2026-12-15｜完成 v2.4：精确计数 `EXACT_VALUE` 语义、相邻精度收紧与真实 OA 论文 PDF 端到端闭环修复
+- 从机制上补齐两类通用问题并完成真实公开学术 PDF（Vaswani 2017、Jacot 2018、ResNet 2015、SIGMOD 2019）解析与核验闭环：
+  - `scripts/normalize.py` & `scripts/fact_ledger.py`：`ulp_interval` 新增 `exact=True`（零宽度 `[v, v]`），`intervals_compatible` 对正宽度区间改用严格开区间重叠判定（拦截 `1` vs `2`、`17` vs `18`、`28.4` vs `28.5` 等相邻精度假兼容，同时保留 `28.4` vs `28.44`/`28.45` 等真实舍入兼容），支持 `Fact.flags` 标记 `EXACT_VALUE` 或 `extensions.derivations[]` 显式设 `exact_inputs`/`exact_output: true` 处理离散样本计数。
+  - `scripts/source_parser.py`：基于真实 OA PDF 实测共性问题一次性修复五类解析机制（`EXTRACTION_VERSION="2.4.0"`）：（1）`extract_words(x_tolerance=1.5, y_tolerance=3)` 消除西文两端对齐黏连；（2）`order_page_words` 区分真实双栏持续中缝与单栏整行穿行文本，消除单栏论文假性双栏重排与 `READING_ORDER_UNCERTAIN` 误报；（3）过滤竖排边栏水印（`upright=False`，防止 arXiv 倒序侧边栏混入摘要正文）；（4）1 列 `booktabs` 三线表框内重投影分栏 + 仅对薄表头带（`<=45pt`）向栏内延伸行 + `_is_plausible_table` 剔除空框/单行图例/稠密热力图栅格/竖排坐标轴噪框；（5）标题预扫剔除行尾连字符断行、`0` 开头编号、纯数学公式短串与似罗马数字缩写（如 `MVCC` 等全大写词首）。
+  - `scripts/anchor_verifier.py` & `scripts/verify_notes.py`：`excerpt_matches_text` 新增复合词换行连字符折叠匹配（如 `English-\nto-German` 匹配 `English-to-German`）；`verify_notes.py` `--source` 支持重复传参验证多论文真实源包。
+- 本地最终验证：`pytest -v`（38 passed）、示例校验（`blocking=0, risks=0`）、真实 OA PDF 端到端 `--project` 闭环及 `--preflight .` 全绿；随后更新文档、推送 `origin/main` 并检查 `playground` 提交就绪状态。

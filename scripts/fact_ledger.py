@@ -12,6 +12,7 @@ try:
         VerificationReport,
         decimal_interval_compatible,
         find_graph_cycles,
+        intervals_compatible,
         is_percent_like,
         normalize_text,
         parse_decimal,
@@ -23,6 +24,7 @@ except ImportError:
         VerificationReport,
         decimal_interval_compatible,
         find_graph_cycles,
+        intervals_compatible,
         is_percent_like,
         normalize_text,
         parse_decimal,
@@ -45,6 +47,11 @@ ALLOWED_EVIDENCE_TYPES: frozenset[str] = frozenset({
     "AUTHOR_REPORTED_TEXT",
     "SYSTEM_INFERENCE",
 })
+
+
+def _fact_is_exact(fact: Mapping[str, Any]) -> bool:
+    """Return True if a Fact explicitly marks EXACT_VALUE (e.g., exact discrete sample count)."""
+    return "EXACT_VALUE" in (fact.get("flags") or ())
 
 
 def build_sentence_whitelists(record: Mapping[str, Any]) -> dict[str, frozenset[str]]:
@@ -321,7 +328,14 @@ def verify_fact_ledger_and_aliases(
             other_lex = str(other_obj.get("lexical") or "")
             other_unit = other_obj.get("unit")
             if parse_decimal(first_lex) is not None and parse_decimal(other_lex) is not None:
-                compat, _ = decimal_interval_compatible(first_lex, other_lex, claimed_unit=first_unit, source_unit=other_unit)
+                compat, _ = decimal_interval_compatible(
+                    first_lex,
+                    other_lex,
+                    claimed_unit=first_unit,
+                    source_unit=other_unit,
+                    claimed_exact=_fact_is_exact(group[0][1]),
+                    source_exact=_fact_is_exact(other_fact),
+                )
                 if not compat:
                     has_conflict = True
                     break
@@ -532,7 +546,12 @@ class DerivationResult:
     reason: str | None = None
 
 
-def derive_decimal(formula_id: str, input_facts: Sequence[Mapping[str, Any]]) -> DerivationResult:
+def derive_decimal(
+    formula_id: str,
+    input_facts: Sequence[Mapping[str, Any]],
+    *,
+    exact_inputs: bool = False,
+) -> DerivationResult:
     """Compute a whitelisted discipline-agnostic Decimal derivation over Fact objects."""
     if formula_id not in ALLOWED_DERIVATION_FORMULAS:
         return DerivationResult(formula_id, "incompatible", reason=f"unknown_formula:{formula_id}")
@@ -555,7 +574,7 @@ def derive_decimal(formula_id: str, input_facts: Sequence[Mapping[str, Any]]) ->
         if val is None:
             return DerivationResult(formula_id, "undefined", reason="non_numeric_operand")
         vals.append(val)
-        intervals.append(ulp_interval(val))
+        intervals.append(ulp_interval(val, exact=(exact_inputs or _fact_is_exact(f))))
         lexicals.append(lex)
         units.append(str(unit) if unit is not None else None)
 
@@ -700,7 +719,13 @@ def verify_derivations(
             report.add_error("DANGLING_REFERENCE", loc, f"Unknown input_fact_ids: {missing_inputs}.")
             continue
 
-        drv = derive_decimal(formula_id, [fact_map[fid] for fid in in_fids])
+        raw_exact_in = entry.get("exact_inputs", False)
+        raw_exact_out = entry.get("exact_output", False)
+        if not isinstance(raw_exact_in, bool) or not isinstance(raw_exact_out, bool):
+            report.add_error("INVALID_DERIVATIONS", loc, "'exact_inputs' and 'exact_output' must be booleans.")
+            continue
+
+        drv = derive_decimal(formula_id, [fact_map[fid] for fid in in_fids], exact_inputs=raw_exact_in)
         if drv.status == "undefined":
             report.add_error("DERIVATION_UNDEFINED", loc, f"Derivation undefined ({drv.reason}).")
             continue
@@ -727,9 +752,9 @@ def verify_derivations(
             report.add_error("DERIVATION_INCOMPATIBLE", loc, f"Derived unit '{drv.unit}' != output unit '{out_unit}'.")
             continue
 
-        out_low, out_high = ulp_interval(out_val)
+        out_interval = ulp_interval(out_val, exact=(raw_exact_out or _fact_is_exact(out_fact)))
         drv_low, drv_high = drv.interval
-        if out_high < drv_low or drv_high < out_low:
+        if not intervals_compatible(out_interval, drv.interval):
             report.add_error(
                 "DERIVATION_MISMATCH",
                 loc,

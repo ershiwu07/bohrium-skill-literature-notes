@@ -70,7 +70,7 @@ python3 /skills/weekly-skill/scripts/source_parser.py \
 1. **先抽 Fact 与 Anchor，后写笔记**：
    - `Anchor` 精确绑定 `source_id`, `section_path`, `paragraph_index`, `physical_page`, `printed_page`, `bbox`, `figure_label`, `table_ref`（含最小单元格 `row_keys`/`column_keys` 与续表 `continuation_of`）, `equation_label`, Unicode code point 偏移（`char_start`/`char_end`）及 `excerpt`/`excerpt_normalized`。
    - **只有 `anchor_status == "unique"` 的锚点才可支撑 `evidence_status == "SUPPORTED"`**；`ambiguous` 与 `unbound` 均不得判为已支持。
-   - `Fact.object.lexical` 保留原始词面，数值比较采用 `Decimal` ±0.5 ULP 容差；涉及差值/比例/占比/相对增幅（`delta.v1` / `abs_delta.v1` / `rel_change_pct.v1` / `ratio.v1` / `share_pct.v1` / `sum.v1`）时可登记于 `extensions.derivations` 由程序自动验算，单位不同或百分比与小数比例混用不得直接判等。
+   - `Fact.object.lexical` 保留原始词面，数值比较采用 `Decimal` ±0.5 ULP 严格开区间重叠容差（拒绝同精度相邻整数/浮点误放行）；对精确离散计数可为 `Fact.flags` 标 `EXACT_VALUE`（或在 `extensions.derivations[]` 设 `exact_inputs`/`exact_output: true`）以启用零误差区间 `[v, v]`；涉及差值/比例/占比/相对增幅（`delta.v1` / `abs_delta.v1` / `rel_change_pct.v1` / `ratio.v1` / `share_pct.v1` / `sum.v1`）时可登记于 `extensions.derivations` 由程序自动验算，单位不同或百分比与小数比例混用不得直接判等。
 2. **别名表与去重**：显式提取 `alias_map`（`paper_local` 优先），`ambiguous` 别名禁止自动合并；`cross_paper_candidate` 仅作候选提示。同 `(paper_id, fact_ids, entities, qualifiers)` 表面重复应合并为一条 `KnowledgeItem` 并聚合同源锚点。
 3. **冲突双锚保留（`CONFLICT_FLAG`）**：正文、表格、附录或跨研究存在矛盾时，保留双方各自 `Fact` 与 `Anchor` 并标记 `CONFLICT_FLAG`，禁止静默覆盖；冲突项不得标为 `SUPPORTED`。
 
@@ -89,6 +89,7 @@ python3 /skills/weekly-skill/scripts/source_parser.py \
      --project /app/output/result.json \
      --json
    ```
+   （多篇对比场景可重复传入 `--source extracted_2.json`。）
 2. 若出现 `QUALIFIER_RISK` 或高风险冲突，使用 `audit_batch.py` 打包隔离白名单做 **1 次批量语义复核**，并严格校验回包后自动应用追加式局部修补（`REPLACE_SPAN` 补回前提，或 `DISCLOSE_UNCERTAINTY` 如实披露缺口；**严禁靠删除核心结论或跨句借证据换取通过**）：
    ```bash
    python3 /skills/weekly-skill/scripts/audit_batch.py --build-packet --result /app/work/canonical_record.json --out /app/work/review_packet.json

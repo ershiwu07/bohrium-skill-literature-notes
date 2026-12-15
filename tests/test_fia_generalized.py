@@ -28,6 +28,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import audit_batch as ab  # noqa: E402
+import anchor_verifier as av  # noqa: E402
 import fact_ledger as fl  # noqa: E402
 import normalize as norm  # noqa: E402
 import source_parser as sp  # noqa: E402
@@ -401,3 +402,134 @@ def test_decimal_derivations_across_formulas_and_error_cases() -> None:
         {"derivation_id": "drv:2", "formula_id": "sum.v1", "input_fact_ids": ["f:part", "f:total"], "output_fact_id": "f:sum_ok"},
     ]
     assert "DERIVATION_CYCLE" in {e.code for e in vn.verify_notes_bundle(rec_cyc).blocking_errors}
+
+
+def test_decimal_adjacent_ulp_rejection_and_exact_value_semantics() -> None:
+    """Reject adjacent same-precision mismatches while preserving genuine rounding and EXACT_VALUE discrete counts."""
+    # Adjacent same-precision values share only a boundary point (zero-measure) and must NOT be treated as compatible
+    for a, b in [("1", "2"), ("17", "18"), ("28.4", "28.5"), ("28.4", "28.455")]:
+        ok, _ = norm.decimal_interval_compatible(a, b)
+        assert not ok, f"Expected adjacent/out-of-range mismatch for {a} vs {b}"
+
+    # Genuine half-ULP rounding cases (e.g., 28.44, 28.45, 28.450, 28.36 rounding to 28.4) remain compatible
+    for a, b in [("28.4", "28.44"), ("28.4", "28.45"), ("28.4", "28.450"), ("28.4", "28.36")]:
+        ok, reason = norm.decimal_interval_compatible(a, b)
+        assert ok, f"Expected rounding compatibility for {a} vs {b}, got {reason}"
+
+    # Discrete small integer counts marked with EXACT_VALUE preserve exact intervals [1,1] / [3,3]
+    f_one = _make_fact("f:one", "1", "trials")
+    f_one["flags"] = ["EXACT_VALUE"]
+    f_three = _make_fact("f:three", "3", "trials")
+    f_three["flags"] = ["EXACT_VALUE"]
+    d_exact = fl.derive_decimal("share_pct.v1", [f_one, f_three])
+    assert d_exact.status == "ok" and d_exact.interval is not None
+    assert d_exact.interval[0] == d_exact.interval[1]
+
+    # Same effect via exact_inputs=True without mutating Fact flags
+    f_one_plain = _make_fact("f:one_plain", "1", "trials")
+    f_three_plain = _make_fact("f:three_plain", "3", "trials")
+    d_param = fl.derive_decimal("share_pct.v1", [f_one_plain, f_three_plain], exact_inputs=True)
+    assert d_param.status == "ok" and d_param.interval == d_exact.interval
+
+    # Exact zero denominator must remain undefined even with EXACT_VALUE
+    f_zero_exact = _make_fact("f:zero_exact", "0", "trials")
+    f_zero_exact["flags"] = ["EXACT_VALUE"]
+    assert fl.derive_decimal("share_pct.v1", [f_one, f_zero_exact]).status == "undefined"
+
+    # End-to-end derivation verification: 1/3 = 33.3% passes, 34.0% and 50% fail
+    rec = _load_example()
+    f_pct_333 = _make_fact("f:pct_333", "33.3%", "%")
+    rec["fact_ledger"].extend([f_one, f_three, f_pct_333])
+    rec["extensions"]["derivations"] = [
+        {"derivation_id": "drv:small_share", "formula_id": "share_pct.v1", "input_fact_ids": ["f:one", "f:three"], "output_fact_id": "f:pct_333"},
+    ]
+    assert vn.verify_notes_bundle(rec).ok
+
+    for bad_val in ("34.0%", "50%"):
+        rec_bad = copy.deepcopy(rec)
+        rec_bad["fact_ledger"][-1]["object"]["lexical"] = bad_val
+        assert "DERIVATION_MISMATCH" in {e.code for e in vn.verify_notes_bundle(rec_bad).blocking_errors}
+
+    # Adjacent integer conflict in fact_ledger (17 studies vs 18 studies) without CONFLICT_FLAG -> SILENT_CONFLICT_OVERWRITE
+    rec_conf = _load_example()
+    f_17 = _make_fact("f:s17", "17", "studies", subject="IncludedStudies")
+    f_18 = _make_fact("f:s18", "18", "studies", subject="IncludedStudies")
+    f_17["canonical_key"] = "ck:included_studies"
+    f_18["canonical_key"] = "ck:included_studies"
+    rec_conf["fact_ledger"].extend([f_17, f_18])
+    assert "SILENT_CONFLICT_OVERWRITE" in {e.code for e in vn.verify_notes_bundle(rec_conf).blocking_errors}
+
+
+def test_real_pdf_generalized_layout_heading_table_and_anchor_fixes(tmp_path: Path) -> None:
+    """Verify v2.4 general mechanisms discovered via real OA PDF testing across layout, headings, tables, and anchors."""
+    # 1. Single-column full-width prose lines crossing center must stay top-to-bottom with uncertain=False
+    single_col_words = []
+    for line_idx in range(4):
+        top = 80 + line_idx * 18
+        tokens = ["Recurrent", "models", "generate", "sequences", "along", "symbol", "positions", "during", "training"]
+        for w_idx, tok in enumerate(tokens):
+            x0 = 60 + w_idx * 55
+            single_col_words.append({"text": tok, "x0": x0, "x1": x0 + 48, "top": top, "bottom": top + 11, "upright": True})
+    ordered, uncertain = sp.order_page_words(single_col_words, page_width=612.0)
+    assert not uncertain
+    assert len(ordered.splitlines()) == 4
+    assert ordered.splitlines()[0] == "Recurrent models generate sequences along symbol positions during training"
+
+    # 2. Candidate headings: reject wrapped hyphens, leading-zero, math tokens, Roman-lookalike acronyms; keep real headings
+    pages = {
+        "1": (
+            "Abstract\n"
+            "01 University Department\n"
+            "1 Introduction\n"
+            "28.4 BLEU on benchmark English-\n"
+            "MVCC was chosen over optimistic locking\n"
+            "1 L-1\n"
+            "3.2.1 Scaled Dot-Product Attention\n"
+            "II. Related Work\n"
+        )
+    }
+    headings = [h["heading_original"] for h in sp.extract_candidate_headings(pages)]
+    assert headings == ["Abstract", "1 Introduction", "3.2.1 Scaled Dot-Product Attention", "II. Related Work"]
+
+    # 3. _is_plausible_table: keep valid data table, reject empty/1-row/dense graphic grid/rotated plot axis box
+    assert sp._is_plausible_table(("Variant", "Score"), [("Base", "27.3")], [{"text": "Variant", "upright": True}]) is True
+    assert sp._is_plausible_table(("OnlyOneRow", "Legend"), [], []) is False
+    sparse_grid_headers = tuple(["tI" if i % 2 == 0 else "" for i in range(20)])
+    assert sp._is_plausible_table(sparse_grid_headers, [sparse_grid_headers], []) is False
+    rotated_words = [{"text": "error", "upright": False}, {"text": "(%)", "upright": False}, {"text": "20", "upright": True}]
+    assert sp._is_plausible_table(("error", "(%)"), [("10", "20")], rotated_words) is False
+
+    # 4. Compound hyphenated line-wrap anchor match
+    assert av.excerpt_matches_text(
+        "English-to-German translation task",
+        "Our model achieves high accuracy on the English-\nto-German translation task.",
+    ) == 1
+
+    # 5. Repeatable --source CLI flag verifies multi-paper canonical bundle
+    rec = _load_example()
+    src1 = {
+        "source": {"source_id": "src:transformer"},
+        "pages": {
+            "1": (
+                "We propose a new simple network architecture, the Transformer, "
+                "based solely on attention mechanisms, dispensing with recurrence and convolutions entirely."
+            )
+        },
+    }
+    src2 = {
+        "source": {"source_id": "src:ntk"},
+        "pages": {
+            "1": (
+                "While the NTK is random at initialization and varies during training, "
+                "in the infinite-width limit it converges to an explicit limiting kernel and it stays constant during training."
+            )
+        },
+    }
+    rec_path = tmp_path / "rec.json"
+    s1_path = tmp_path / "s1.json"
+    s2_path = tmp_path / "s2.json"
+    norm.atomic_write_json(rec_path, rec)
+    norm.atomic_write_json(s1_path, src1)
+    norm.atomic_write_json(s2_path, src2)
+    rc = vn.main(["--result", str(rec_path), "--source", str(s1_path), "--source", str(s2_path)])
+    assert rc == 0

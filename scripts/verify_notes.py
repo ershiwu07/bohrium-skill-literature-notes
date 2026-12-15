@@ -302,7 +302,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--preflight", metavar="DIR", help="Run submission package preflight checks on DIR.")
     parser.add_argument("--result", metavar="FILE", help="Path to candidate result JSON (Schema 1.0.0).")
     parser.add_argument("--case", metavar="FILE", help="Optional path to /input/case.json for dynamic contract checks.")
-    parser.add_argument("--source", metavar="FILE", help="Optional path to extracted source text (.txt or .json).")
+    parser.add_argument("--source", action="append", metavar="FILE", help="Optional path to extracted source text or source_parser JSON (repeatable).")
     parser.add_argument("--whitelists", metavar="FILE", help="Optional path to claims_audit JSON list for isolated whitelist check.")
     parser.add_argument("--project", metavar="OUT_FILE", help="Project verified result to case.json output_contract and write atomically.")
     parser.add_argument("--allow-partial", action="store_true", help="Allow --project write even if verification has blocking issues.")
@@ -327,9 +327,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         case_data = read_json_strict(args.case) if args.case else None
         source_corpus = None
         if args.source:
-            src_path = Path(args.source)
-            raw_src = src_path.read_text(encoding="utf-8")
-            source_corpus = loads_json_strict(raw_src) if src_path.suffix.casefold() == ".json" else raw_src
+            loaded_sources = []
+            for s_item in args.source:
+                src_path = Path(s_item)
+                raw_src = src_path.read_text(encoding="utf-8")
+                loaded_sources.append(loads_json_strict(raw_src) if src_path.suffix.casefold() == ".json" else raw_src)
+            source_corpus = loaded_sources[0] if len(loaded_sources) == 1 else loaded_sources
         claims_audit = read_json_strict(args.whitelists) if args.whitelists else None
         report = verify_notes_bundle(
             result_data,

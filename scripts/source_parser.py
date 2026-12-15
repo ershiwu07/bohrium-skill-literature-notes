@@ -27,10 +27,13 @@ except ImportError:
     from normalize import atomic_write_json
     from structure_mapper import route_document_type
 
-EXTRACTION_VERSION = "2.2.0"
+EXTRACTION_VERSION = "2.4.0"
 
 _MD_HEADING_RE = re.compile(r"^(#{1,4})\s+(.{2,90})$")
-_NUM_HEADING_RE = re.compile(r"^((?:\d+(?:\.\d+){0,3}|[IVXLCDM]+|Appendix\s+[A-Z0-9]+))\.?\s+([A-Za-z\u4e00-\u9fff][^\n]{1,80})$")
+_ROMAN_HEADING_PART = r"(?:XII|XI|IX|X|VIII|VII|VI|IV|V|III|II|I)\."
+_NUM_HEADING_RE = re.compile(
+    rf"^((?:\d+(?:\.\d+){{0,3}}|{_ROMAN_HEADING_PART}|Appendix\s+[A-Z0-9]+))\.?\s+([A-Za-z\u4e00-\u9fff][^\n]{{1,80}})$"
+)
 _COMMON_STANDALONE_HEADINGS: frozenset[str] = frozenset({
     "abstract", "introduction", "background", "related work", "methods", "materials and methods",
     "methodology", "experimental setup", "experiments", "results", "discussion", "limitations",
@@ -114,21 +117,7 @@ def extract_unruled_table_rows(
     if not region_words:
         return []
 
-    ordered = sorted(region_words, key=lambda w: (float(w["top"]), float(w["x0"])))
-    y_lines: list[list[Mapping[str, Any]]] = []
-    cur_line: list[Mapping[str, Any]] = [ordered[0]]
-    cur_top = float(ordered[0]["top"])
-    for word in ordered[1:]:
-        w_top = float(word["top"])
-        if abs(w_top - cur_top) <= line_tol:
-            cur_line.append(word)
-        else:
-            y_lines.append(sorted(cur_line, key=lambda w: float(w["x0"])))
-            cur_line = [word]
-            cur_top = w_top
-    if cur_line:
-        y_lines.append(sorted(cur_line, key=lambda w: float(w["x0"])))
-
+    y_lines = _cluster_words_by_y(region_words, tolerance=line_tol)
     rows: list[tuple[str, ...]] = []
     for line in y_lines:
         cells: list[list[str]] = [[] for _ in col_bounds]
@@ -221,7 +210,8 @@ def detect_table_continuations(
     return resolved, uncertainties
 
 
-def _group_words_into_lines(words: Sequence[Mapping[str, Any]], tolerance: float = 3.0) -> list[str]:
+def _cluster_words_by_y(words: Sequence[Mapping[str, Any]], tolerance: float = 3.0) -> list[list[Mapping[str, Any]]]:
+    """Group word boxes into left-to-right lines sharing a horizontal baseline band."""
     if not words:
         return []
     ordered = sorted(words, key=lambda w: (float(w["top"]), float(w["x0"])))
@@ -238,6 +228,11 @@ def _group_words_into_lines(words: Sequence[Mapping[str, Any]], tolerance: float
             cur_top = w_top
     if current:
         lines.append(sorted(current, key=lambda w: float(w["x0"])))
+    return lines
+
+
+def _group_words_into_lines(words: Sequence[Mapping[str, Any]], tolerance: float = 3.0) -> list[str]:
+    lines = _cluster_words_by_y(words, tolerance=tolerance)
     return [" ".join(str(w.get("text") or "").strip() for w in line if str(w.get("text") or "").strip()) for line in lines]
 
 
@@ -250,6 +245,7 @@ def order_page_words(words: Sequence[Mapping[str, Any]], page_width: float) -> t
 
     mid = page_width / 2.0
     margin = max(4.0, 0.015 * page_width)
+    min_gutter = max(9.0, 0.015 * page_width)
 
     crossing: list[Mapping[str, Any]] = []
     left_words: list[Mapping[str, Any]] = []
@@ -265,9 +261,25 @@ def order_page_words(words: Sequence[Mapping[str, Any]], page_width: float) -> t
         else:
             right_words.append(w)
 
-    # Check if both columns carry meaningful y-overlapping text (two-column layout)
+    # Distinguish true two-column layouts (sustained center gutter) from single-column prose lines
+    gutter_lines = 0
+    prose_bridges = 0
+    for ln in _cluster_words_by_y(words, tolerance=3.0):
+        ln_cross = any((float(w["x0"]) < mid - 2.0 and float(w["x1"]) > mid + 2.0) for w in ln)
+        ln_left = [w for w in ln if float(w["x1"]) <= mid + 2.0]
+        ln_right = [w for w in ln if float(w["x0"]) >= mid - 2.0]
+        if ln_cross:
+            if len(ln) >= 3:
+                prose_bridges += 1
+        elif ln_left and ln_right:
+            gap = min(float(w["x0"]) for w in ln_right) - max(float(w["x1"]) for w in ln_left)
+            if gap >= min_gutter:
+                gutter_lines += 1
+            elif len(ln) >= 3:
+                prose_bridges += 1
+
     is_two_col = False
-    if len(left_words) >= 6 and len(right_words) >= 6:
+    if len(left_words) >= 6 and len(right_words) >= 6 and gutter_lines >= 2 and gutter_lines >= prose_bridges:
         l_tops = [float(w["top"]) for w in left_words]
         r_tops = [float(w["top"]) for w in right_words]
         overlap_top = max(min(l_tops), min(r_tops))
@@ -318,8 +330,19 @@ def extract_candidate_headings(pages: Mapping[str, str]) -> list[dict[str, Any]]
                 heading_text = md.group(2).strip()
             elif num := _NUM_HEADING_RE.match(line):
                 prefix = num.group(1)
+                title_part = num.group(2)
+                if line.endswith(("-", ",", ";", "(")) or "%" in line or "=" in line:
+                    continue
+                if re.search(r"\s\d+\.\d+$", line) or not re.search(r"[A-Za-z]{3,}|[\u4e00-\u9fff]{2,}", title_part):
+                    continue
+                if prefix[0].isdigit():
+                    if prefix.startswith("0"):
+                        continue
+                    seg_nums = [int(seg) for seg in prefix.split(".") if seg.isdigit()]
+                    if seg_nums and (seg_nums[0] < 1 or seg_nums[0] > 20 or any(s > 30 for s in seg_nums)):
+                        continue
                 if not line.endswith(".") or len(line) < 60:
-                    level = min(4, prefix.count(".") + 1)
+                    level = min(4, prefix.rstrip(".").count(".") + 1)
                     heading_text = line
             elif line.casefold().rstrip(":：") in _COMMON_STANDALONE_HEADINGS:
                 level = 1
@@ -372,6 +395,32 @@ def _detect_media_type(path: Path) -> str:
     }.get(ext, "text/plain")
 
 
+def _is_plausible_table(
+    headers: Sequence[str],
+    rows: Sequence[Sequence[str]],
+    tbl_words: Sequence[Mapping[str, Any]],
+) -> bool:
+    """Reject empty frames, single-row plot legends, rotated axis boxes, and dense graphic grids."""
+    if len(headers) < 2 or (len(rows) + (1 if any(headers) else 0)) < 2:
+        return False
+    all_rows = [headers, *rows]
+    total_cells = sum(len(r) for r in all_rows)
+    if total_cells == 0:
+        return False
+    filled = [c.strip() for r in all_rows for c in r if str(c).strip()]
+    if not filled:
+        return False
+    if len(headers) >= 15:
+        short_frags = sum(1 for c in filled if len(c) <= 2)
+        if len(filled) / total_cells < 0.55 or short_frags / len(filled) > 0.35:
+            return False
+    if tbl_words:
+        non_upright = sum(1 for w in tbl_words if w.get("upright") is False)
+        if non_upright / len(tbl_words) > 0.35:
+            return False
+    return True
+
+
 def _extract_pdf(path: Path, max_pages: int | None) -> tuple[dict[str, str], int, list[int], list[TableSnapshot], str, str, list[dict[str, Any]]]:
     """Extract PDF pages and tables cleanly using pypdf encryption check + pdfplumber or fallbacks."""
     uncertainties: list[dict[str, Any]] = []
@@ -420,7 +469,10 @@ def _extract_pdf(path: Path, max_pages: int | None) -> tuple[dict[str, str], int
                 limit = min(total_pages, max_pages) if max_pages is not None else total_pages
                 for idx in range(limit):
                     page = pdf.pages[idx]
-                    words = page.extract_words() or []
+                    raw_words = page.extract_words(x_tolerance=1.5, y_tolerance=3) or []
+                    # Exclude rotated left/right margin watermarks (e.g., vertical repository/arXiv stamps)
+                    # while keeping all text if an entire page happens to be rotated.
+                    words = [w for w in raw_words if w.get("upright", True) is not False] or raw_words
                     if words:
                         txt, is_unc = order_page_words(words, float(page.width or 0.0))
                         if is_unc:
@@ -429,25 +481,44 @@ def _extract_pdf(path: Path, max_pages: int | None) -> tuple[dict[str, str], int
                         txt = page.extract_text() or ""
                     pages[str(idx + 1)] = txt
 
-                    # Extract ruled/three-line tables via pdfplumber geometry
+                    # Extract ruled/three-line tables via pdfplumber geometry + unruled column refinement
                     try:
                         found_tables = page.find_tables() or []
                         for t_idx, tbl in enumerate(found_tables):
+                            bx0, by0, bx1, by1 = (float(v) for v in tbl.bbox)
+                            tbl_words = [
+                                w for w in words
+                                if bx0 - 4.0 <= (float(w["x0"]) + float(w["x1"])) / 2.0 <= bx1 + 4.0
+                                and by0 - 4.0 <= (float(w["top"]) + float(w.get("bottom", w["top"]))) / 2.0 <= by1 + 4.0
+                            ]
                             raw_rows = tbl.extract() or []
                             clean_rows = [tuple(str(c or "").strip() for c in r) for r in raw_rows if any(c for c in r)]
                             col_bounds = tuple((round(float(c.bbox[0]), 2), round(float(c.bbox[2]), 2)) for c in (tbl.columns or []))
-                            if not col_bounds and words:
-                                col_bounds = infer_column_bounds_from_words(words, float(page.width or 0.0))
+
+                            if len(col_bounds) <= 1 and tbl_words:
+                                refined_cols = infer_column_bounds_from_words(tbl_words, bx1, min_gap=4.0)
+                                if len(refined_cols) >= 2:
+                                    col_bounds = refined_cols
+                                    clean_rows = extract_unruled_table_rows(tbl_words, col_bounds, by0, by1)
+
                             headers = clean_rows[0] if clean_rows else ()
                             body_rows = clean_rows[1:] if len(clean_rows) > 1 else []
-                            if len(clean_rows) == 1 and col_bounds and words:
+                            if len(clean_rows) == 1 and (by1 - by0) <= 45.0 and len(col_bounds) >= 2 and words:
                                 next_top = float(found_tables[t_idx + 1].bbox[1]) if t_idx + 1 < len(found_tables) else float(page.height or 0.0)
-                                body_rows = extract_unruled_table_rows(words, col_bounds, float(tbl.bbox[3]), next_top)
+                                below_words = [
+                                    w for w in words
+                                    if bx0 - 6.0 <= (float(w["x0"]) + float(w["x1"])) / 2.0 <= bx1 + 6.0
+                                ]
+                                body_rows = extract_unruled_table_rows(below_words, col_bounds, by1, next_top)
+
+                            if not _is_plausible_table(headers, body_rows, tbl_words):
+                                continue
+
                             extracted_tables.append(
                                 TableSnapshot(
                                     table_id=f"tbl:p{idx + 1}:{t_idx + 1}",
                                     page=idx + 1,
-                                    bbox=tuple(float(v) for v in tbl.bbox),  # type: ignore[arg-type]
+                                    bbox=(bx0, by0, bx1, by1),
                                     page_height=float(page.height or 0.0),
                                     col_bounds=col_bounds,
                                     headers=headers,

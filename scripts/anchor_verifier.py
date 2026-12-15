@@ -46,7 +46,16 @@ def excerpt_matches_text(excerpt: str, target_text: str) -> int:
     comp_target = compact_match_text(target_text)
     if len(comp_excerpt) < 6 or (comp_excerpt.isascii() and len(comp_excerpt) < 12):
         return 0
-    return comp_target.count(comp_excerpt)
+    hits = comp_target.count(comp_excerpt)
+    if hits:
+        return hits
+
+    # Fallback for hyphenated compounds split across PDF line wraps (e.g., "English-\nto-German" vs "English-to-German")
+    dehyph_excerpt = comp_excerpt.replace("-", "")
+    dehyph_target = comp_target.replace("-", "")
+    if len(dehyph_excerpt) < 12:
+        return 0
+    return dehyph_target.count(dehyph_excerpt)
 
 
 class SourceTextIndex:

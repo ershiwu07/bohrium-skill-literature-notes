@@ -284,13 +284,24 @@ def is_percent_like(lexical: object, unit: str | None) -> bool:
     return "%" in s or "％" in s or u in {"%", "percent", "percentage", "pct"}
 
 
-def ulp_interval(value: Decimal) -> tuple[Decimal, Decimal]:
-    """Return the conservative [value - 0.5 ULP, value + 0.5 ULP] interval for displayed Decimal."""
+def ulp_interval(value: Decimal, *, exact: bool = False) -> tuple[Decimal, Decimal]:
+    """Return [value, value] when exact=True, else [value - 0.5 ULP, value + 0.5 ULP] for displayed Decimal."""
+    if exact:
+        return value, value
     exponent = value.as_tuple().exponent
     if not isinstance(exponent, int):
         return value, value
     radius = Decimal(1).scaleb(exponent) / Decimal(2)
     return value - radius, value + radius
+
+
+def intervals_compatible(a: tuple[Decimal, Decimal], b: tuple[Decimal, Decimal]) -> bool:
+    """Return True if two intervals overlap (strictly on interior when both have positive width)."""
+    a_low, a_high = a
+    b_low, b_high = b
+    if a_low < a_high and b_low < b_high:
+        return a_high > b_low and b_high > a_low
+    return a_high >= b_low and b_high >= a_low
 
 
 def decimal_interval_compatible(
@@ -299,8 +310,10 @@ def decimal_interval_compatible(
     *,
     claimed_unit: str | None = None,
     source_unit: str | None = None,
+    claimed_exact: bool = False,
+    source_exact: bool = False,
 ) -> tuple[bool, str]:
-    """Compare two Decimal values using +/-0.5 ULP interval overlap while guarding unit/percent mismatches."""
+    """Compare two Decimal values using +/-0.5 ULP (or exact) interval overlap with unit/percent guards."""
     c_norm_unit = normalize_text(claimed_unit or "")
     s_norm_unit = normalize_text(source_unit or "")
     if is_percent_like(claimed_raw, claimed_unit) != is_percent_like(source_raw, source_unit):
@@ -314,8 +327,8 @@ def decimal_interval_compatible(
         return False, "non_numeric"
     if claimed == source:
         return True, "exact"
-    c_low, c_high = ulp_interval(claimed)
-    s_low, s_high = ulp_interval(source)
-    if c_high < s_low or s_high < c_low:
+    c_interval = ulp_interval(claimed, exact=claimed_exact)
+    s_interval = ulp_interval(source, exact=source_exact)
+    if not intervals_compatible(c_interval, s_interval):
         return False, f"numeric_mismatch:{claimed}!={source}"
     return True, "rounding_compatible"
