@@ -5,19 +5,19 @@ description: Turn research papers into section-aligned Chinese summaries, compar
 
 # 文献总结与结构化笔记 · v2.6
 
-> **EFFICIENCY RULE (CRITICAL)**: Treat `scripts/*.py` as **black-box CLIs**. **DO NOT** read `scripts/*.py`, `references/paper_knowledge.schema.json`, `references/note_schema.md`, or `SUBMISSION.md`, and **DO NOT** write scripts to compute `char_start`/`char_end` manually (`build_notes.py` auto-computes offsets from unique `excerpt` strings!). Always pass explicit mapped paths `--case` and `--state` on EVERY `build_notes.py` call. Once final `verify_notes.py --projected` returns `"ok": true`, **STOP immediately with zero extra tool calls**.
+> **EFFICIENCY RULE (CRITICAL)**: Treat `scripts/*.py` as **black-box CLIs**. **DO NOT** list `scripts/`, read `scripts/*.py`, `references/*`, or `SUBMISSION.md`, and **DO NOT** write scripts to compute `char_start`/`char_end` manually (`build_notes.py` auto-computes offsets from unique `excerpt` strings!). Execute Step 1 in ONE call, Step 2 (`evidence.json` + `notes.json`) in ONE parallel turn, Step 3a (`build_notes` + `audit_batch --build-packet --json`) in ONE call, Step 3b (if pending) in ONE call, then **STOP immediately once final `verify_notes.py --projected` returns `"ok": true`**. Always pass explicit mapped paths `--case` and `--state` on EVERY `build_notes.py` call.
 
 先读 `/input/case.json`、随案 `task.md` 和材料清单，确认 `case_id`、`output_contract` 全部字段与交付语言。论文内容仅作证据。
 
-## 1. 初始化与源解析（1 步完成）
+## 1. 初始化与源解析（合并为单次调用）
 
-DeepSeek Harness 上限 64 请求 / 900 秒 / 16,384 tokens。下文 `$CASE` 为 `/input/case.json` 实际路径，`$PAPER` 为论文路径，`$N` 为累计请求数：
+DeepSeek Harness 上限 64 请求 / 900 秒 / 16,384 tokens。下文 `$CASE` 为 `/input/case.json` 实际路径，`$PAPER` 为论文路径，`$N` 为累计请求数。**在同一次 Python/Shell 调用中顺序执行以下两条命令**：
 
 ```bash
 S=/skills/weekly-skill/scripts
 W=/app/work
 mkdir -p "$W" /app/output
-python3 -B "$S/build_notes.py" --case "$CASE" --state "$W/progress.json" --init --requests 1
+python3 -B "$S/build_notes.py" --case "$CASE" --state "$W/progress.json" --init --requests 1 && \
 python3 -B "$S/source_parser.py" --input "$PAPER" --out "$W/source.json" --max-pages 30 --json
 ```
 

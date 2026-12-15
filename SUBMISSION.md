@@ -22,7 +22,7 @@
 
 **运行成本。** 当次 deepseek-chat API 单次生成完整记录连续触及 8,192 tokens 限制。拆成两段后分别输出 6,532 和 6,001 tokens，合计耗时 42.75 秒，属于生成阶段计时。Harbor 给出的单次上限为 16,384 tokens。v2.6 增加本地构建器，模型只写短片段，实际节省的 tokens 和修补时间仍待配对验证。
 
-**本地复现。** v2.6 本地 56 项自动化测试全部通过，包含 17 项新增回归。 [测试](tests/test_delivery.py)直接读取[工作片段示例](references/workflow.md)，临时生成双页合成 PDF，逐进程运行抽取、两阶段构建、按 ID 修正、复核、契约导出与独立终检。另有原文重复、错源、空源、跨篇借证、条件泛化、正负号和回滚反例。见 [README](README.md) 的运行命令。此外，在真机 `deepseek-chat` 合成陷阱（含定量结果、`-15 C / +0.8 K` 冷启动负例与 `Appendix B` 缺表交叉引用）上对比优化前（16 轮 / `178,572` tokens 未完成投影）与更新 `SKILL.md` 黑盒流程/合法枚举速查后（**12 轮 / `100,442` tokens** `finished_cleanly=True`、`contract_ok=True`、`verify_notes --projected` `blocking=0 / risk=0`、`5/5` 全命中），收敛稳定性与工程可用性显著提升。测试与本地对照表示程序行为符合断言，官方固定案例以平台最终跑分为准。
+**本地复现。** v2.6 本地 56 项自动化测试全部通过，包含 17 项新增回归。 [测试](tests/test_delivery.py)直接读取[工作片段示例](references/workflow.md)，临时生成双页合成 PDF，逐进程运行抽取、两阶段构建、按 ID 修正、复核、契约导出与独立终检。另有原文重复、错源、空源、跨篇借证、条件泛化、正负号和回滚反例。见 [README](README.md) 的运行命令。此外，在真机 `deepseek-chat` 合成陷阱（含定量结果、`-15 C / +0.8 K` 冷启动负例与 `Appendix B` 缺表交叉引用）上对比优化前（16 轮 / `178,572` tokens 未完成投影）与更新 `SKILL.md` 黑盒合并流程/合法枚举速查后（**11 轮 / 65.17 秒 / `106,392` tokens** `finished_cleanly=True`、`contract_ok=True`、`verify_notes --projected` `blocking=0 / risk=0 / warning=0`、`5/5` 全命中），收敛稳定性与工程可用性显著提升。测试与本地对照表示程序行为符合断言，官方固定案例以平台最终跑分为准。
 
 ## 好作品｜把科研判断与机械填写分开
 
