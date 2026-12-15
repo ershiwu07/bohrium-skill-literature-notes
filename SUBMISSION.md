@@ -18,11 +18,11 @@
    - `structure_mapper.py` 保留原生标题层级、`parent_id` 无环树与单调 `order`，不改名、不重排；
    - 角色层采用 35 值多标签受控词表映射，支持 `MIXED` 与 `UNKNOWN`（`fallback_used=true`）回退，兼容四类体裁及混合论文。
 2. **统一 `Fact Ledger` 与隔离证据白名单（与赛题四共用内核）**
-   - `normalize.py`、`anchor_verifier.py`、`source_parser.py` 与 `fact_ledger.py` 实现改写层（`PaperCard` / `KnowledgeItem`）与原始证据层（`Fact` / `Anchor`）解耦，并支持双栏阅读顺序几何重排与六类源文档异常自动诊断；
-   - 支持物理/印刷页码、`bbox`、`table_ref`（最小行列键与续表 `continuation_of`）、Unicode code point 偏移与 NFKC 归一化唯一命中校验（仅 `anchor_status=="unique"` 可支撑 `SUPPORTED`）；
-   - `Decimal`（支持科学计数法 `1.5e-4` / `1.5×10⁻⁴`）±0.5 ULP 区间校验防舍入误判与单位/百分比混用；`alias_map` 禁止循环与 `ambiguous` 别名自动合并；冲突双方保留双锚点与 `CONFLICT_FLAG`。
-3. **限定语风险门禁（`qualifier_gate.py`）与局部修补（`repair.py`）**
-   - 先从原句与账本冻结 `qualifiers[]`，再对比生成层词形与条件线索：合法跨语种释义标为非阻断 `QUALIFIER_RISK` 送单次批量复核，显式删前提且无风险标记或改为全称泛化则阻断，并通过追加式 `modifications[]`（`REPLACE_SPAN` / `DISCLOSE_UNCERTAINTY`）修复；
+   - `normalize.py`、`anchor_verifier.py`、`source_parser.py` 与 `fact_ledger.py` 实现改写层（`PaperCard` / `KnowledgeItem`）与原始证据层（`Fact` / `Anchor`）解耦，并支持双栏阅读顺序几何重排、LaTeX 三线表/跨页续表几何抽取（`TableSnapshot`）与六类源文档异常自动诊断；
+   - 支持物理/印刷页码、`bbox`、`table_ref`（最小行列键与续表 `continuation_of`）、Unicode code point 偏移与 NFKC/Unicode `Cf` 归一化唯一命中校验（仅 `anchor_status=="unique"` 可支撑 `SUPPORTED`）；
+   - `Decimal`（支持科学计数法 `1.5e-4` / `1.5×10⁻⁴`）±0.5 ULP 区间校验与白名单派生公式验算（`delta.v1` / `share_pct.v1` / `rel_change_pct.v1` / `ratio.v1` / `sum.v1`）防舍入误判与算术矛盾；`alias_map` 禁止循环与 `ambiguous` 别名自动合并；冲突双方保留双锚点与 `CONFLICT_FLAG`。
+3. **限定语风险门禁（`qualifier_gate.py`）、批量复核严格解析（`audit_batch.py`）与局部修补（`repair.py`）**
+   - 先从原句与账本冻结 `qualifiers[]`，合法跨语种释义标为非阻断 `QUALIFIER_RISK` 后由 `audit_batch.py` 打包隔离白名单送单次批量语义复核，严格拒绝漏项、跨句借证据及 `SUPPORTED` 违反前置范围检查，再通过追加式 `modifications[]`（`REPLACE_SPAN` / `DISCLOSE_UNCERTAINTY`）修复；
    - `PaperCard.limitations[]` 强制切分 `AUTHOR_STATED`、`REVIEWER_IDENTIFIED` 与 `SYSTEM_INFERRED`。
 4. **严格分离 `machine_status` 与 `semantic_status`，适配动态契约与六类边界异常**
    - `contract_validator.py` 使用纯标准库实现 Draft 2020-12 Schema 校验及 `case.json` `output_contract` 哈希、JSON Pointer 投影与往返校验；

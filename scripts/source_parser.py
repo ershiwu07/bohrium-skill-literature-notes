@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +37,188 @@ _COMMON_STANDALONE_HEADINGS: frozenset[str] = frozenset({
     "conclusion", "conclusions", "acknowledgments", "acknowledgements", "references", "appendix",
     "摘要", "引言", "相关工作", "方法", "材料与方法", "实验设计", "实验结果", "结果", "讨论", "局限性", "结论", "参考文献", "附录",
 })
+_CONT_CAPTION_RE = re.compile(r"\b(?:cont(?:inued|\.)?)\b|（续）|\(续\)", re.IGNORECASE)
+_TABLE_LABEL_RE = re.compile(r"(?:Table|表)\s*([A-Za-z0-9.-]+)", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class TableSnapshot:
+    """Discipline-agnostic extracted table snapshot with column geometry and continuation link."""
+
+    table_id: str
+    page: int
+    bbox: tuple[float, float, float, float]
+    page_height: float
+    col_bounds: tuple[tuple[float, float], ...]
+    headers: tuple[str, ...]
+    rows: tuple[tuple[str, ...], ...]
+    continuation_of: str | None = None
+    caption: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "table_id": self.table_id,
+            "page": self.page,
+            "bbox": list(self.bbox),
+            "col_bounds": [list(b) for b in self.col_bounds],
+            "headers": list(self.headers),
+            "rows": [list(r) for r in self.rows],
+            "continuation_of": self.continuation_of,
+            "caption": self.caption,
+        }
+
+
+def infer_column_bounds_from_words(
+    words: Sequence[Mapping[str, Any]],
+    page_width: float,
+    *,
+    min_gap: float = 8.0,
+) -> tuple[tuple[float, float], ...]:
+    """Infer vertical column intervals on unruled / LaTeX three-line tables via horizontal gutter projection."""
+    if not words:
+        return ()
+    intervals = sorted((float(w["x0"]), float(w["x1"])) for w in words)
+    merged: list[list[float]] = [[intervals[0][0], intervals[0][1]]]
+    for x0, x1 in intervals[1:]:
+        if x0 - merged[-1][1] < min_gap:
+            merged[-1][1] = max(merged[-1][1], x1)
+        else:
+            merged.append([x0, x1])
+
+    bounds: list[tuple[float, float]] = []
+    for idx, (start, end) in enumerate(merged):
+        left = 0.0 if idx == 0 else (merged[idx - 1][1] + start) / 2.0
+        if idx + 1 < len(merged):
+            right = (end + merged[idx + 1][0]) / 2.0
+        else:
+            right = max(end + 4.0, page_width) if page_width > 0 else end + 4.0
+        bounds.append((round(left, 2), round(right, 2)))
+    return tuple(bounds)
+
+
+def extract_unruled_table_rows(
+    words: Sequence[Mapping[str, Any]],
+    col_bounds: Sequence[tuple[float, float]],
+    top: float,
+    bottom: float,
+    *,
+    line_tol: float = 3.0,
+) -> list[tuple[str, ...]]:
+    """Cluster words within [top, bottom] by y-line and assign each word into its column interval."""
+    if not words or not col_bounds or bottom <= top:
+        return []
+    region_words = [
+        w for w in words
+        if top - 2.0 <= ((float(w["top"]) + float(w.get("bottom", w["top"]))) / 2.0) <= bottom + 2.0
+    ]
+    if not region_words:
+        return []
+
+    ordered = sorted(region_words, key=lambda w: (float(w["top"]), float(w["x0"])))
+    y_lines: list[list[Mapping[str, Any]]] = []
+    cur_line: list[Mapping[str, Any]] = [ordered[0]]
+    cur_top = float(ordered[0]["top"])
+    for word in ordered[1:]:
+        w_top = float(word["top"])
+        if abs(w_top - cur_top) <= line_tol:
+            cur_line.append(word)
+        else:
+            y_lines.append(sorted(cur_line, key=lambda w: float(w["x0"])))
+            cur_line = [word]
+            cur_top = w_top
+    if cur_line:
+        y_lines.append(sorted(cur_line, key=lambda w: float(w["x0"])))
+
+    rows: list[tuple[str, ...]] = []
+    for line in y_lines:
+        cells: list[list[str]] = [[] for _ in col_bounds]
+        for w in line:
+            mid_x = (float(w["x0"]) + float(w["x1"])) / 2.0
+            txt = str(w.get("text") or "").strip()
+            if not txt:
+                continue
+            placed = False
+            for c_idx, (c_left, c_right) in enumerate(col_bounds):
+                if c_left <= mid_x < c_right:
+                    cells[c_idx].append(txt)
+                    placed = True
+                    break
+            if not placed:
+                nearest = min(range(len(col_bounds)), key=lambda i: min(abs(mid_x - col_bounds[i][0]), abs(mid_x - col_bounds[i][1])))
+                cells[nearest].append(txt)
+        row_tuple = tuple(" ".join(tokens) for tokens in cells)
+        if any(cell for cell in row_tuple):
+            rows.append(row_tuple)
+    return rows
+
+
+def detect_table_continuations(
+    tables: Sequence[TableSnapshot],
+    *,
+    col_tol: float = 6.0,
+) -> tuple[list[TableSnapshot], list[dict[str, Any]]]:
+    """Detect cross-page table continuations via geometry or caption and flag misaligned continuations."""
+    ordered = sorted(tables, key=lambda t: (t.page, t.bbox[1]))
+    resolved: list[TableSnapshot] = []
+    uncertainties: list[dict[str, Any]] = []
+
+    def _cols_aligned(a: Sequence[tuple[float, float]], b: Sequence[tuple[float, float]]) -> bool:
+        return len(a) == len(b) and len(a) > 0 and all(
+            abs(la - lb) <= col_tol and abs(ra - rb) <= col_tol
+            for (la, ra), (lb, rb) in zip(a, b, strict=True)
+        )
+
+    for curr in ordered:
+        caption = curr.caption or ""
+        has_cont_caption = bool(_CONT_CAPTION_RE.search(caption))
+        cap_label_m = _TABLE_LABEL_RE.search(caption)
+        cap_label = cap_label_m.group(1).casefold() if cap_label_m else None
+
+        prior_candidate: TableSnapshot | None = None
+        if has_cont_caption:
+            if cap_label:
+                for prev in reversed(resolved):
+                    prev_m = _TABLE_LABEL_RE.search(prev.caption or prev.table_id)
+                    if prev_m and prev_m.group(1).casefold() == cap_label:
+                        prior_candidate = prev
+                        break
+            if prior_candidate is None:
+                prev_page_tables = [t for t in resolved if t.page == curr.page - 1]
+                if prev_page_tables:
+                    prior_candidate = prev_page_tables[-1]
+
+            if prior_candidate is not None:
+                aligned = _cols_aligned(prior_candidate.col_bounds, curr.col_bounds)
+                inherited_headers = curr.headers or prior_candidate.headers
+                if not aligned:
+                    uncertainties.append({
+                        "uncertainty_id": f"unc:table:{curr.table_id}:continuation_mismatch",
+                        "scope": "source",
+                        "code": "TABLE_CONTINUATION_MISMATCH",
+                        "message": (
+                            f"Continuation table '{curr.table_id}' (page {curr.page}) has mismatched column geometry "
+                            f"({len(curr.col_bounds)} cols) vs '{prior_candidate.table_id}' ({len(prior_candidate.col_bounds)} cols)."
+                        ),
+                        "severity": "warning",
+                        "affected_ids": [],
+                    })
+                resolved.append(replace(curr, continuation_of=prior_candidate.table_id, headers=inherited_headers))
+                continue
+
+        # Geometric continuation without explicit continuation caption
+        prev_page_tables = [t for t in resolved if t.page == curr.page - 1]
+        if prev_page_tables:
+            prior = prev_page_tables[-1]
+            at_bottom = prior.page_height > 0 and prior.bbox[3] >= 0.72 * prior.page_height
+            at_top = curr.page_height > 0 and curr.bbox[1] <= 0.28 * curr.page_height
+            if at_bottom and at_top and _cols_aligned(prior.col_bounds, curr.col_bounds):
+                inherited_headers = curr.headers if curr.headers == prior.headers else (prior.headers or curr.headers)
+                resolved.append(replace(curr, continuation_of=prior.table_id, headers=inherited_headers))
+                continue
+
+        resolved.append(curr)
+
+    return resolved, uncertainties
 
 
 def _group_words_into_lines(words: Sequence[Mapping[str, Any]], tolerance: float = 3.0) -> list[str]:
@@ -189,10 +372,11 @@ def _detect_media_type(path: Path) -> str:
     }.get(ext, "text/plain")
 
 
-def _extract_pdf(path: Path, max_pages: int | None) -> tuple[dict[str, str], int, list[int], str, str, list[dict[str, Any]]]:
-    """Extract PDF pages cleanly using pypdf encryption check + pdfplumber layout/word ordering or fallbacks."""
+def _extract_pdf(path: Path, max_pages: int | None) -> tuple[dict[str, str], int, list[int], list[TableSnapshot], str, str, list[dict[str, Any]]]:
+    """Extract PDF pages and tables cleanly using pypdf encryption check + pdfplumber or fallbacks."""
     uncertainties: list[dict[str, Any]] = []
     uncertain_pages: list[int] = []
+    extracted_tables: list[TableSnapshot] = []
 
     try:
         from pypdf import PdfReader  # type: ignore[import-not-found]
@@ -211,7 +395,7 @@ def _extract_pdf(path: Path, max_pages: int | None) -> tuple[dict[str, str], int
                     "severity": "blocking",
                     "affected_ids": [],
                 })
-                return {}, 0, [], "pypdf_probe", "encrypted", uncertainties
+                return {}, 0, [], [], "pypdf_probe", "encrypted", uncertainties
         except Exception as exc:
             uncertainties.append({
                 "uncertainty_id": "unc:source:corrupt",
@@ -221,7 +405,7 @@ def _extract_pdf(path: Path, max_pages: int | None) -> tuple[dict[str, str], int
                 "severity": "blocking",
                 "affected_ids": [],
             })
-            return {}, 0, [], "pypdf_probe", "corrupt", uncertainties
+            return {}, 0, [], [], "pypdf_probe", "corrupt", uncertainties
 
     try:
         import pdfplumber  # type: ignore[import-not-found]
@@ -244,7 +428,38 @@ def _extract_pdf(path: Path, max_pages: int | None) -> tuple[dict[str, str], int
                     else:
                         txt = page.extract_text() or ""
                     pages[str(idx + 1)] = txt
-            return pages, total_pages, uncertain_pages, "pdfplumber_column_ordered", "usable", uncertainties
+
+                    # Extract ruled/three-line tables via pdfplumber geometry
+                    try:
+                        found_tables = page.find_tables() or []
+                        for t_idx, tbl in enumerate(found_tables):
+                            raw_rows = tbl.extract() or []
+                            clean_rows = [tuple(str(c or "").strip() for c in r) for r in raw_rows if any(c for c in r)]
+                            col_bounds = tuple((round(float(c.bbox[0]), 2), round(float(c.bbox[2]), 2)) for c in (tbl.columns or []))
+                            if not col_bounds and words:
+                                col_bounds = infer_column_bounds_from_words(words, float(page.width or 0.0))
+                            headers = clean_rows[0] if clean_rows else ()
+                            body_rows = clean_rows[1:] if len(clean_rows) > 1 else []
+                            if len(clean_rows) == 1 and col_bounds and words:
+                                next_top = float(found_tables[t_idx + 1].bbox[1]) if t_idx + 1 < len(found_tables) else float(page.height or 0.0)
+                                body_rows = extract_unruled_table_rows(words, col_bounds, float(tbl.bbox[3]), next_top)
+                            extracted_tables.append(
+                                TableSnapshot(
+                                    table_id=f"tbl:p{idx + 1}:{t_idx + 1}",
+                                    page=idx + 1,
+                                    bbox=tuple(float(v) for v in tbl.bbox),  # type: ignore[arg-type]
+                                    page_height=float(page.height or 0.0),
+                                    col_bounds=col_bounds,
+                                    headers=headers,
+                                    rows=tuple(body_rows),
+                                )
+                            )
+                    except Exception:
+                        pass
+
+            resolved_tables, cont_uncs = detect_table_continuations(extracted_tables)
+            uncertainties.extend(cont_uncs)
+            return pages, total_pages, uncertain_pages, resolved_tables, "pdfplumber_column_ordered", "usable", uncertainties
         except Exception as exc:
             uncertainties.append({
                 "uncertainty_id": "unc:source:corrupt",
@@ -254,7 +469,7 @@ def _extract_pdf(path: Path, max_pages: int | None) -> tuple[dict[str, str], int
                 "severity": "blocking",
                 "affected_ids": [],
             })
-            return {}, 0, [], "pdfplumber", "corrupt", uncertainties
+            return {}, 0, [], [], "pdfplumber", "corrupt", uncertainties
 
     if PdfReader is not None:
         try:
@@ -262,7 +477,7 @@ def _extract_pdf(path: Path, max_pages: int | None) -> tuple[dict[str, str], int
             total_pages = len(reader.pages)
             limit = min(total_pages, max_pages) if max_pages is not None else total_pages
             pages = {str(i + 1): (reader.pages[i].extract_text() or "") for i in range(limit)}
-            return pages, total_pages, [], "pypdf_text", "usable", uncertainties
+            return pages, total_pages, [], [], "pypdf_text", "usable", uncertainties
         except Exception as exc:
             uncertainties.append({
                 "uncertainty_id": "unc:source:corrupt",
@@ -272,7 +487,7 @@ def _extract_pdf(path: Path, max_pages: int | None) -> tuple[dict[str, str], int
                 "severity": "blocking",
                 "affected_ids": [],
             })
-            return {}, 0, [], "pypdf_text", "corrupt", uncertainties
+            return {}, 0, [], [], "pypdf_text", "corrupt", uncertainties
 
     pdftotext = shutil.which("pdftotext")
     if pdftotext:
@@ -284,7 +499,7 @@ def _extract_pdf(path: Path, max_pages: int | None) -> tuple[dict[str, str], int
             total_pages = len(raw_pages) or 1
             limit = min(total_pages, max_pages) if max_pages is not None else total_pages
             pages = {str(i + 1): raw_pages[i] for i in range(limit)}
-            return pages, total_pages, [], "pdftotext", "usable", uncertainties
+            return pages, total_pages, [], [], "pdftotext", "usable", uncertainties
 
     uncertainties.append({
         "uncertainty_id": "unc:source:no_pdf_backend",
@@ -294,7 +509,7 @@ def _extract_pdf(path: Path, max_pages: int | None) -> tuple[dict[str, str], int
         "severity": "blocking",
         "affected_ids": [],
     })
-    return {}, 0, [], "none", "unknown", uncertainties
+    return {}, 0, [], [], "none", "unknown", uncertainties
 
 
 def inspect_and_extract_source(
@@ -311,8 +526,9 @@ def inspect_and_extract_source(
     uncertainties: list[dict[str, Any]] = []
     uncertain_pages: list[int] = []
 
+    extracted_tables: list[TableSnapshot] = []
     if media_type == "application/pdf":
-        pages, total_pages, uncertain_pages, method, text_status, pdf_uncs = _extract_pdf(fpath, max_pages)
+        pages, total_pages, uncertain_pages, extracted_tables, method, text_status, pdf_uncs = _extract_pdf(fpath, max_pages)
         uncertainties.extend(pdf_uncs)
     else:
         raw_text = fpath.read_text(encoding="utf-8")
@@ -393,12 +609,14 @@ def inspect_and_extract_source(
     return {
         "source": source_record,
         "pages": pages,
+        "tables": [t.to_dict() for t in extracted_tables],
         "candidate_headings": headings,
         "document_type_hint": doc_hint,
         "uncertainties": uncertainties,
         "stats": {
             "total_pages": total_pages,
             "extracted_pages": extracted_count,
+            "table_count": len(extracted_tables),
             "reading_order_uncertain_pages": uncertain_pages,
             "avg_chars_per_page": round(avg_chars, 1),
         },

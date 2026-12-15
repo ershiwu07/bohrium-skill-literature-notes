@@ -42,7 +42,7 @@ description: Generate section-aligned, precondition-preserving, multi-granularit
 2. 初始化单调时钟预算器（`scripts/budget.py`）：达到软上限（48 请求 / 840 秒）即停止新增模型请求并输出已核验的部分结果（`status="partial"`），禁止隐藏重试或超时后掩盖失败。
 
 ### Step 1：本地体检与六类边界异常处置矩阵
-首先调用本地体检与分栏抽取工具提取源页块、候选标题、体裁路由提示与异常诊断（默认建议页数配额 `--max-pages 30`）：
+首先调用本地体检与分栏/三线表抽取工具提取源页块、表格快照（含跨页续表检测与无竖线三线表列推断）、候选标题、体裁路由提示与异常诊断（默认建议页数配额 `--max-pages 30`）：
 ```bash
 python3 /skills/weekly-skill/scripts/source_parser.py \
   --input <paper.pdf> \
@@ -70,7 +70,7 @@ python3 /skills/weekly-skill/scripts/source_parser.py \
 1. **先抽 Fact 与 Anchor，后写笔记**：
    - `Anchor` 精确绑定 `source_id`, `section_path`, `paragraph_index`, `physical_page`, `printed_page`, `bbox`, `figure_label`, `table_ref`（含最小单元格 `row_keys`/`column_keys` 与续表 `continuation_of`）, `equation_label`, Unicode code point 偏移（`char_start`/`char_end`）及 `excerpt`/`excerpt_normalized`。
    - **只有 `anchor_status == "unique"` 的锚点才可支撑 `evidence_status == "SUPPORTED"`**；`ambiguous` 与 `unbound` 均不得判为已支持。
-   - `Fact.object.lexical` 保留原始词面，数值比较采用 `Decimal` ±0.5 ULP 容差；单位不同或百分比与小数比例混用不得直接判等。
+   - `Fact.object.lexical` 保留原始词面，数值比较采用 `Decimal` ±0.5 ULP 容差；涉及差值/比例/占比/相对增幅（`delta.v1` / `abs_delta.v1` / `rel_change_pct.v1` / `ratio.v1` / `share_pct.v1` / `sum.v1`）时可登记于 `extensions.derivations` 由程序自动验算，单位不同或百分比与小数比例混用不得直接判等。
 2. **别名表与去重**：显式提取 `alias_map`（`paper_local` 优先），`ambiguous` 别名禁止自动合并；`cross_paper_candidate` 仅作候选提示。同 `(paper_id, fact_ids, entities, qualifiers)` 表面重复应合并为一条 `KnowledgeItem` 并聚合同源锚点。
 3. **冲突双锚保留（`CONFLICT_FLAG`）**：正文、表格、附录或跨研究存在矛盾时，保留双方各自 `Fact` 与 `Anchor` 并标记 `CONFLICT_FLAG`，禁止静默覆盖；冲突项不得标为 `SUPPORTED`。
 
@@ -89,5 +89,9 @@ python3 /skills/weekly-skill/scripts/source_parser.py \
      --project /app/output/result.json \
      --json
    ```
-2. 若出现 `QUALIFIER_RISK` 或高风险冲突，仅打包高风险条目与对应隔离白名单执行 **1–2 次批量语义复核**，并按需执行追加式局部修补（`modifications[]` 记录 `REPLACE_SPAN` 补回前提，或 `DISCLOSE_UNCERTAINTY` 如实披露缺口；**严禁靠删除核心结论换取通过**）。
+2. 若出现 `QUALIFIER_RISK` 或高风险冲突，使用 `audit_batch.py` 打包隔离白名单做 **1 次批量语义复核**，并严格校验回包后自动应用追加式局部修补（`REPLACE_SPAN` 补回前提，或 `DISCLOSE_UNCERTAINTY` 如实披露缺口；**严禁靠删除核心结论或跨句借证据换取通过**）：
+   ```bash
+   python3 /skills/weekly-skill/scripts/audit_batch.py --build-packet --result /app/work/canonical_record.json --out /app/work/review_packet.json
+   python3 /skills/weekly-skill/scripts/audit_batch.py --apply-batch --result /app/work/canonical_record.json --packet /app/work/review_packet.json --batch /app/work/review_response.json --out /app/work/canonical_record.json
+   ```
 3. 当 `--project` 检测到阻断项时将拒绝写入输出文件；修复并二次通过后，再用 `verify_notes.py --result /app/output/result.json --case /input/case.json --json` 做独立终检。

@@ -48,3 +48,11 @@
 ## 2026-12-14｜完成 v2.2.1：Unicode `Cf` 不可见格式字符统一归一化
 - 在 `scripts/normalize.py` 的 `normalize_text` 与 `_normalize_scientific_lexical` 中，以通用 `unicodedata.category(ch) != "Cf"` 过滤替代 `\u00ad` 单字符特判，统一消除 PDF 零宽空格（`\u200b`）、BOM（`\ufeff`）、词连接符（`\u2060`）与软连字符导致的锚点或数值误拒。
 - 于 `tests/test_verify_notes.py` 增补 `test_unicode_format_control_chars_normalized`；运行 `pytest -v`（31 passed）、示例校验与 `--preflight .` 全绿后本地提交。
+
+## 2026-12-15｜完成 v2.3：抽象移植 FIA 全部 3 项进阶工程能力（零行业硬编码）
+- 完成三项高价值机制的纯标准库跨学科泛化移植：
+  - `scripts/audit_batch.py`（泛化自 FIA `audit.py`）：实现高风险优先级打包（`build_review_packet`）、严格 `review_batch.v1` 信封解析（`parse_review_batch`，含 `degraded_legacy` 降级、1 对 1 `claim_id` 闭环、隔离证据白名单防跨句借用、`SUPPORTED` 禁止违反 5 维 `ScopeChecks` 或 `DROPPED` 限定语）、以及无损局部修补写回（`apply_review_batch`，显式保持 `semantic_status="model_checked"`），支持 `--build-packet` / `--apply-batch` CLI。
+  - `scripts/source_parser.py`（泛化自 FIA `evidence.py`）：新增 `TableSnapshot`、无竖线 LaTeX 三线表列边界投影推断（`infer_column_bounds_from_words`）、行级单元格抽取（`extract_unruled_table_rows`）、几何与显式标题跨页续表检测及表头继承（`detect_table_continuations`，列错位时输出 `TABLE_CONTINUATION_MISMATCH`）。
+  - `scripts/fact_ledger.py` & `scripts/normalize.py` & `scripts/verify_notes.py`（泛化自 FIA `ledger.py`）：暴露通用 `ulp_interval` / `is_percent_like`，新增 6 项白名单 `Decimal` 派生公式（`delta.v1`、`abs_delta.v1`、`rel_change_pct.v1`、`ratio.v1`、`share_pct.v1`、`sum.v1`）与区间传播验算（`derive_decimal`、`verify_derivations`），支持 `extensions.derivations` 算术一致、分母零/跨零保护、单位防混与环检测。
+  - `SKILL.md` & `SUBMISSION.md` & `tests/test_fia_generalized.py`：同步文档并新增跨学科单测覆盖全部 3 项机制正反例。
+- 本地验证：`pytest -v`（36 passed）、`verify_notes.py --result references/paper_knowledge.example.json --json`（`ok: true`）与 `verify_notes.py --preflight .`（`PASS`, `file_count=26`）均通过（暂不 `git push` 与 `playground submit`）。

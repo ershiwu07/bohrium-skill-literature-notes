@@ -277,13 +277,15 @@ def parse_decimal(raw: object) -> Decimal | None:
     return val
 
 
-def _is_percent_like(lexical: object, unit: str | None) -> bool:
+def is_percent_like(lexical: object, unit: str | None) -> bool:
+    """Return True if a lexical value or unit represents a percentage rather than a raw ratio."""
     u = normalize_text(unit or "")
     s = str(lexical or "")
     return "%" in s or "％" in s or u in {"%", "percent", "percentage", "pct"}
 
 
-def _ulp_interval(value: Decimal) -> tuple[Decimal, Decimal]:
+def ulp_interval(value: Decimal) -> tuple[Decimal, Decimal]:
+    """Return the conservative [value - 0.5 ULP, value + 0.5 ULP] interval for displayed Decimal."""
     exponent = value.as_tuple().exponent
     if not isinstance(exponent, int):
         return value, value
@@ -301,7 +303,7 @@ def decimal_interval_compatible(
     """Compare two Decimal values using +/-0.5 ULP interval overlap while guarding unit/percent mismatches."""
     c_norm_unit = normalize_text(claimed_unit or "")
     s_norm_unit = normalize_text(source_unit or "")
-    if _is_percent_like(claimed_raw, claimed_unit) != _is_percent_like(source_raw, source_unit):
+    if is_percent_like(claimed_raw, claimed_unit) != is_percent_like(source_raw, source_unit):
         return False, "percent_vs_ratio_mismatch"
     if c_norm_unit and s_norm_unit and c_norm_unit != s_norm_unit:
         return False, f"unit_mismatch:{claimed_unit}!={source_unit}"
@@ -312,8 +314,8 @@ def decimal_interval_compatible(
         return False, "non_numeric"
     if claimed == source:
         return True, "exact"
-    c_low, c_high = _ulp_interval(claimed)
-    s_low, s_high = _ulp_interval(source)
+    c_low, c_high = ulp_interval(claimed)
+    s_low, s_high = ulp_interval(source)
     if c_high < s_low or s_high < c_low:
         return False, f"numeric_mismatch:{claimed}!={source}"
     return True, "rounding_compatible"

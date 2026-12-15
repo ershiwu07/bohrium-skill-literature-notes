@@ -29,6 +29,7 @@ try:
     )
     from .fact_ledger import (
         build_sentence_whitelists,
+        verify_derivations,
         verify_fact_ledger_and_aliases,
         verify_sentence_whitelists,
     )
@@ -47,6 +48,7 @@ except ImportError:
     )
     from fact_ledger import (
         build_sentence_whitelists,
+        verify_derivations,
         verify_fact_ledger_and_aliases,
         verify_sentence_whitelists,
     )
@@ -133,8 +135,9 @@ def verify_notes_bundle(
     # 5. Two-layer native structure & document_type validation
     paper_ids, _ = verify_native_structure(result_data, anchor_map, source_ids, report)
 
-    # 6. Cross-object IDs, Fact Ledger, 4-state policy, aliases, conflicts, KnowledgeItems
+    # 6. Cross-object IDs, Fact Ledger, 4-state policy, aliases, conflicts, KnowledgeItems, derivations
     fact_map, ki_map, all_object_ids = verify_fact_ledger_and_aliases(result_data, anchor_map, paper_ids, report)
+    verify_derivations(result_data, fact_map, report)
 
     # 7. Isolated sentence whitelists check (if audit verdicts provided)
     if claims_audit is not None:

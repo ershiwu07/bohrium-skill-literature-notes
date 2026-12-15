@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any
 
 try:
@@ -10,18 +12,22 @@ try:
         VerificationReport,
         decimal_interval_compatible,
         find_graph_cycles,
+        is_percent_like,
         normalize_text,
         parse_decimal,
         term_occurs_in_text,
+        ulp_interval,
     )
 except ImportError:
     from normalize import (
         VerificationReport,
         decimal_interval_compatible,
         find_graph_cycles,
+        is_percent_like,
         normalize_text,
         parse_decimal,
         term_occurs_in_text,
+        ulp_interval,
     )
 
 ALLOWED_EVIDENCE_STATES: frozenset[str] = frozenset({
@@ -502,3 +508,234 @@ def verify_fact_ledger_and_aliases(
     report.metrics["fact_count"] = len(fact_map)
     report.metrics["knowledge_item_count"] = len(ki_map)
     return fact_map, ki_map, frozenset(all_object_ids)
+
+
+ALLOWED_DERIVATION_FORMULAS: frozenset[str] = frozenset({
+    "delta.v1",
+    "abs_delta.v1",
+    "rel_change_pct.v1",
+    "ratio.v1",
+    "share_pct.v1",
+    "sum.v1",
+})
+
+
+@dataclass(frozen=True)
+class DerivationResult:
+    """Result of a whitelisted Decimal derivation with conservative +/-0.5 ULP propagated interval."""
+
+    formula_id: str
+    status: str  # "ok" | "undefined" | "incompatible"
+    value: Decimal | None = None
+    interval: tuple[Decimal, Decimal] | None = None
+    unit: str | None = None
+    reason: str | None = None
+
+
+def derive_decimal(formula_id: str, input_facts: Sequence[Mapping[str, Any]]) -> DerivationResult:
+    """Compute a whitelisted discipline-agnostic Decimal derivation over Fact objects."""
+    if formula_id not in ALLOWED_DERIVATION_FORMULAS:
+        return DerivationResult(formula_id, "incompatible", reason=f"unknown_formula:{formula_id}")
+    if not input_facts:
+        return DerivationResult(formula_id, "undefined", reason="empty_operands")
+
+    paper_ids = {f.get("paper_id") for f in input_facts if f.get("paper_id")}
+    if len(paper_ids) > 1:
+        return DerivationResult(formula_id, "incompatible", reason="cross_paper_operands")
+
+    vals: list[Decimal] = []
+    intervals: list[tuple[Decimal, Decimal]] = []
+    lexicals: list[str] = []
+    units: list[str | None] = []
+    for f in input_facts:
+        obj = f.get("object") or {}
+        lex = str(obj.get("lexical") or "")
+        unit = obj.get("unit")
+        val = parse_decimal(lex)
+        if val is None:
+            return DerivationResult(formula_id, "undefined", reason="non_numeric_operand")
+        vals.append(val)
+        intervals.append(ulp_interval(val))
+        lexicals.append(lex)
+        units.append(str(unit) if unit is not None else None)
+
+    norm_units = {normalize_text(u) for u in units if u is not None and normalize_text(u)}
+    pct_flags = {is_percent_like(lex, u) for lex, u in zip(lexicals, units, strict=True)}
+    common_unit = next((u for u in units if u), None)
+
+    if formula_id != "ratio.v1":
+        if len(pct_flags) > 1:
+            return DerivationResult(formula_id, "incompatible", reason="percent_vs_ratio_mismatch")
+        if len(norm_units) > 1:
+            return DerivationResult(formula_id, "incompatible", reason="unit_mismatch")
+
+    if formula_id == "sum.v1":
+        total = sum(vals, Decimal(0))
+        low = sum((lo for lo, _ in intervals), Decimal(0))
+        high = sum((hi for _, hi in intervals), Decimal(0))
+        return DerivationResult(formula_id, "ok", value=total, interval=(low, high), unit=common_unit)
+
+    if len(vals) != 2:
+        return DerivationResult(formula_id, "incompatible", reason=f"{formula_id}_requires_2_operands")
+
+    a, b = vals
+    (a_low, a_high), (b_low, b_high) = intervals
+
+    if formula_id == "delta.v1":
+        return DerivationResult(
+            formula_id,
+            "ok",
+            value=a - b,
+            interval=(a_low - b_high, a_high - b_low),
+            unit=common_unit,
+        )
+
+    if formula_id == "abs_delta.v1":
+        d_low, d_high = a_low - b_high, a_high - b_low
+        if d_low <= 0 <= d_high:
+            lo = Decimal(0)
+            hi = max(abs(d_low), abs(d_high))
+        else:
+            lo = min(abs(d_low), abs(d_high))
+            hi = max(abs(d_low), abs(d_high))
+        return DerivationResult(formula_id, "ok", value=abs(a - b), interval=(lo, hi), unit=common_unit)
+
+    # Division-based formulas: guard exact zero and zero-straddling denominator intervals
+    if b == 0 or (b_low <= 0 <= b_high):
+        return DerivationResult(formula_id, "undefined", reason="zero_denominator")
+
+    if formula_id == "ratio.v1":
+        corners = [a_low / b_low, a_low / b_high, a_high / b_low, a_high / b_high]
+        return DerivationResult(formula_id, "ok", value=a / b, interval=(min(corners), max(corners)), unit=None)
+
+    if formula_id == "share_pct.v1":
+        corners = [(x / y) * Decimal(100) for x in (a_low, a_high) for y in (b_low, b_high)]
+        return DerivationResult(
+            formula_id,
+            "ok",
+            value=(a / b) * Decimal(100),
+            interval=(min(corners), max(corners)),
+            unit="%",
+        )
+
+    if formula_id == "rel_change_pct.v1":
+        corners = [((x - y) / y) * Decimal(100) for x in (a_low, a_high) for y in (b_low, b_high)]
+        return DerivationResult(
+            formula_id,
+            "ok",
+            value=((a - b) / b) * Decimal(100),
+            interval=(min(corners), max(corners)),
+            unit="%",
+        )
+
+    return DerivationResult(formula_id, "incompatible", reason=f"unhandled_formula:{formula_id}")
+
+
+def verify_derivations(
+    record: Mapping[str, Any],
+    fact_map: Mapping[str, Mapping[str, Any]],
+    report: VerificationReport,
+) -> None:
+    """Validate optional extensions.derivations arithmetic fidelity and acyclicity."""
+    extensions = record.get("extensions")
+    if not isinstance(extensions, Mapping) or "derivations" not in extensions:
+        return
+    derivations = extensions.get("derivations")
+    if derivations is None:
+        return
+    if not isinstance(derivations, list):
+        report.add_error("INVALID_DERIVATIONS", "extensions.derivations", "'extensions.derivations' must be a list.")
+        return
+
+    seen_ids: set[str] = set()
+    dep_edges: dict[str, set[str]] = {}
+    for idx, entry in enumerate(derivations):
+        if not isinstance(entry, Mapping):
+            report.add_error("INVALID_DERIVATIONS", f"extensions.derivations[{idx}]", "Derivation entry must be an object.")
+            continue
+        did = str(entry.get("derivation_id") or "")
+        if did in seen_ids:
+            report.add_error("DUPLICATE_ID", f"extensions.derivations[{idx}]", f"Duplicate derivation_id '{did}'.")
+        elif did:
+            seen_ids.add(did)
+        out_fid = entry.get("output_fact_id")
+        in_fids = entry.get("input_fact_ids") or []
+        if isinstance(out_fid, str) and out_fid and isinstance(in_fids, list):
+            for inf in in_fids:
+                if isinstance(inf, str) and inf:
+                    dep_edges.setdefault(out_fid, set()).add(inf)
+
+    cyclic_nodes: set[str] = set()
+    for cyc in find_graph_cycles(dep_edges):
+        cyclic_nodes.update(cyc)
+        report.add_error(
+            "DERIVATION_CYCLE",
+            f"extensions.derivations:{cyc[0]}",
+            f"Cyclic derivation dependency detected: {' -> '.join(cyc)}.",
+        )
+
+    for idx, entry in enumerate(derivations):
+        if not isinstance(entry, Mapping):
+            continue
+        did = str(entry.get("derivation_id") or idx)
+        loc = f"extensions.derivations:{did}"
+        formula_id = str(entry.get("formula_id") or "")
+        in_fids = entry.get("input_fact_ids")
+        out_fid = entry.get("output_fact_id")
+
+        if formula_id not in ALLOWED_DERIVATION_FORMULAS:
+            report.add_error("DERIVATION_INCOMPATIBLE", loc, f"Unknown derivation formula '{formula_id}'.")
+            continue
+        if not isinstance(in_fids, list) or not in_fids:
+            report.add_error("DERIVATION_UNDEFINED", loc, "Derivation requires non-empty 'input_fact_ids'.")
+            continue
+        if not isinstance(out_fid, str) or out_fid not in fact_map:
+            report.add_error("DANGLING_REFERENCE", loc, f"output_fact_id '{out_fid}' not found in fact_ledger.")
+            continue
+        if out_fid in cyclic_nodes:
+            continue
+
+        missing_inputs = [fid for fid in in_fids if fid not in fact_map]
+        if missing_inputs:
+            report.add_error("DANGLING_REFERENCE", loc, f"Unknown input_fact_ids: {missing_inputs}.")
+            continue
+
+        drv = derive_decimal(formula_id, [fact_map[fid] for fid in in_fids])
+        if drv.status == "undefined":
+            report.add_error("DERIVATION_UNDEFINED", loc, f"Derivation undefined ({drv.reason}).")
+            continue
+        if drv.status == "incompatible" or drv.interval is None:
+            report.add_error("DERIVATION_INCOMPATIBLE", loc, f"Derivation incompatible ({drv.reason}).")
+            continue
+
+        out_fact = fact_map[out_fid]
+        out_obj = out_fact.get("object") or {}
+        out_lex = str(out_obj.get("lexical") or "")
+        out_unit = out_obj.get("unit")
+        out_val = parse_decimal(out_lex)
+        if out_val is None:
+            report.add_error("DERIVATION_MISMATCH", loc, f"Output fact '{out_fid}' has non-numeric value {out_lex!r}.")
+            continue
+
+        if drv.unit == "%" and not is_percent_like(out_lex, out_unit):
+            report.add_error("DERIVATION_INCOMPATIBLE", loc, f"Formula '{formula_id}' yields '%', but '{out_fid}' is not percentage-like.")
+            continue
+        if drv.unit is None and is_percent_like(out_lex, out_unit):
+            report.add_error("DERIVATION_INCOMPATIBLE", loc, f"Formula '{formula_id}' yields raw ratio, but '{out_fid}' is '%'.")
+            continue
+        if drv.unit and drv.unit != "%" and out_unit and normalize_text(drv.unit) != normalize_text(str(out_unit)):
+            report.add_error("DERIVATION_INCOMPATIBLE", loc, f"Derived unit '{drv.unit}' != output unit '{out_unit}'.")
+            continue
+
+        out_low, out_high = ulp_interval(out_val)
+        drv_low, drv_high = drv.interval
+        if out_high < drv_low or drv_high < out_low:
+            report.add_error(
+                "DERIVATION_MISMATCH",
+                loc,
+                f"Output fact '{out_fid}' ({out_lex}) outside derived {formula_id} interval [{drv_low}, {drv_high}].",
+                suggested_action="REPLACE_SPAN",
+            )
+
+    if derivations:
+        report.metrics["derivation_count"] = len(derivations)
