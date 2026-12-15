@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import tempfile
@@ -94,11 +95,19 @@ def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return obj
 
 
+def _finite_float(token: str) -> float:
+    value = float(token)
+    if not math.isfinite(value):
+        _reject_nonfinite_constant(token)
+    return value
+
+
 def loads_json_strict(text: str) -> Any:
     """Parse JSON text strictly, rejecting NaN/Infinity constants and duplicate object keys."""
     return json.loads(
         text,
         parse_constant=_reject_nonfinite_constant,
+        parse_float=_finite_float,
         object_pairs_hook=_reject_duplicate_keys,
     )
 
@@ -209,7 +218,7 @@ def make_fact_id(
         "paper_id": paper_id,
         "canonical_key": normalize_text(canonical_key),
         "lexical": normalize_text(lexical_value),
-        "unit": normalize_text(unit) if unit is not None else None,
+        "unit": normalize_unit(unit) if unit is not None else None,
         "qualifiers": norm_quals,
         "primary_anchor": primary_anchor_id,
     })
@@ -277,6 +286,14 @@ def parse_decimal(raw: object) -> Decimal | None:
     return val
 
 
+def normalize_unit(unit: str | None) -> str:
+    """Keep SI prefix case distinct. Only normalize known percent synonyms."""
+    text = unicodedata.normalize("NFKC", unit or "").strip()
+    if text.casefold() in {"percentage point", "percentage points", "百分点", "p.p."}:
+        return "pp"
+    return "%" if text.casefold() in {"percent", "percentage", "pct"} else text
+
+
 def is_percent_like(lexical: object, unit: str | None) -> bool:
     """Return True if a lexical value or unit represents a percentage rather than a raw ratio."""
     u = normalize_text(unit or "")
@@ -314,8 +331,8 @@ def decimal_interval_compatible(
     source_exact: bool = False,
 ) -> tuple[bool, str]:
     """Compare two Decimal values using +/-0.5 ULP (or exact) interval overlap with unit/percent guards."""
-    c_norm_unit = normalize_text(claimed_unit or "")
-    s_norm_unit = normalize_text(source_unit or "")
+    c_norm_unit = normalize_unit(claimed_unit)
+    s_norm_unit = normalize_unit(source_unit)
     if is_percent_like(claimed_raw, claimed_unit) != is_percent_like(source_raw, source_unit):
         return False, "percent_vs_ratio_mismatch"
     if c_norm_unit and s_norm_unit and c_norm_unit != s_norm_unit:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from copy import deepcopy
 import json
 import re
 from collections.abc import Mapping
@@ -67,7 +68,9 @@ def _validate_schema_node(
     """Validate value against a Draft 2020-12 JSON Schema subset using stdlib only."""
     if "$ref" in schema:
         target = _resolve_ref(str(schema["$ref"]), root_schema)
-        return _validate_schema_node(value, target, root_schema, path, report)
+        if not _validate_schema_node(value, target, root_schema, path, report):
+            return False
+        # Draft 2020-12 applies sibling constraints too (e.g. minimum on nullable integers).
 
     if "anyOf" in schema:
         branch_ok = False
@@ -163,109 +166,159 @@ def validate_canonical_schema(
     return _validate_schema_node(record, schema, schema, "$", report)
 
 
+def _escape(key: str) -> str:
+    return key.replace("~", "~0").replace("/", "~1")
+
+
+def _parts(pointer: str) -> list[str]:
+    if not pointer:
+        return []
+    if not pointer.startswith("/"):
+        raise ValueError(f"Expected JSON Pointer, got {pointer!r}")
+    return [part.replace("~1", "/").replace("~0", "~") for part in pointer[1:].split("/")]
+
+
 def _get_json_pointer(doc: Any, pointer: str) -> tuple[bool, Any]:
-    if not pointer or pointer == "/":
-        return True, doc
-    parts = [p.replace("~1", "/").replace("~0", "~") for p in pointer.lstrip("/").split("/")]
     cur = doc
-    for part in parts:
+    for part in _parts(pointer):
         if isinstance(cur, Mapping) and part in cur:
             cur = cur[part]
+        elif isinstance(cur, list) and part.isdecimal() and int(part) < len(cur):
+            cur = cur[int(part)]
         else:
             return False, None
     return True, cur
 
 
 def _set_json_pointer(doc: dict[str, Any], pointer: str, value: Any) -> None:
-    parts = [p.replace("~1", "/").replace("~0", "~") for p in pointer.lstrip("/").split("/")]
+    parts = _parts(pointer)
     if not parts:
-        return
-    cur: dict[str, Any] = doc
-    for part in parts[:-1]:
-        nxt = cur.get(part)
-        if not isinstance(nxt, dict):
-            nxt = {}
-            cur[part] = nxt
-        cur = nxt
-    cur[parts[-1]] = value
-
-
-def _extract_contract_required_paths(contract: Any, prefix: str = "") -> list[tuple[str, str | None]]:
-    """Extract (target_pointer, expected_type_or_None) from JSON Schema, list, or template dict."""
-    paths: list[tuple[str, str | None]] = []
-    if isinstance(contract, list):
-        for k in contract:
-            if isinstance(k, str):
-                paths.append((f"{prefix}/{k}", None))
-        return paths
-    if not isinstance(contract, Mapping):
-        return paths
-    if "properties" in contract or "required" in contract or "required_fields" in contract:
-        req = set(contract.get("required") or contract.get("required_fields") or [])
-        props = contract.get("properties")
-        if not isinstance(props, Mapping):
-            props = contract.get("fields") if isinstance(contract.get("fields"), Mapping) else {}
-        for k in sorted(req):
-            spec = props.get(k) if isinstance(props, Mapping) else None
-            t = spec.get("type") if isinstance(spec, Mapping) else (spec if isinstance(spec, str) else None)
-            paths.append((f"{prefix}/{k}", t if isinstance(t, str) else None))
-            if isinstance(spec, Mapping) and (spec.get("type") == "object" or "properties" in spec or "required" in spec):
-                paths.extend(_extract_contract_required_paths(spec, f"{prefix}/{k}"))
-        return paths
-    if "fields" in contract and len(contract) <= 3:
-        return _extract_contract_required_paths(contract["fields"], prefix)
-    for k, spec in contract.items():
-        if isinstance(spec, str) and spec.casefold() in {"str", "string", "int", "integer", "float", "number", "bool", "boolean", "list", "array", "dict", "object"}:
-            paths.append((f"{prefix}/{k}", spec))
-        elif isinstance(spec, Mapping) and isinstance(spec.get("type"), str):
-            paths.append((f"{prefix}/{k}", spec["type"]))
-            if spec["type"] == "object" or "properties" in spec or "required" in spec:
-                paths.extend(_extract_contract_required_paths(spec, f"{prefix}/{k}"))
-        elif isinstance(spec, Mapping) and spec:
-            paths.append((f"{prefix}/{k}", "object"))
-            paths.extend(_extract_contract_required_paths(spec, f"{prefix}/{k}"))
+        raise ValueError("Cannot replace the projection root")
+    cur: Any = doc
+    for idx, part in enumerate(parts):
+        last = idx == len(parts) - 1
+        child = deepcopy(value) if last else ([] if parts[idx + 1].isdecimal() else {})
+        if isinstance(cur, dict):
+            if last and part in cur and canonical_json(cur[part]) != canonical_json(value):
+                raise ValueError(f"Conflicting field mappings at {pointer}")
+            cur = cur.setdefault(part, child)
+        elif isinstance(cur, list) and part.isdecimal() and int(part) <= len(cur):
+            if int(part) == len(cur):
+                cur.append(child)
+            elif last and canonical_json(cur[int(part)]) != canonical_json(value):
+                raise ValueError(f"Conflicting field mappings at {pointer}")
+            cur = cur[int(part)]
         else:
-            paths.append((f"{prefix}/{k}", None))
+            raise ValueError(f"Invalid or sparse target path {pointer}")
+
+
+def _fields(contract: Any) -> dict[str, Any]:
+    """The competition asks for every declared field, including optional properties."""
+    if isinstance(contract, list):
+        if not all(isinstance(k, str) for k in contract):
+            raise ValueError("Contract field list must contain names")
+        return dict.fromkeys(contract)
+    if not isinstance(contract, Mapping):
+        raise ValueError("Expected a contract object or field list")
+    if any(k in contract for k in ("properties", "required", "required_fields", "fields")):
+        names = contract.get("required") or contract.get("required_fields") or []
+        props = contract.get("properties", contract.get("fields", {}))
+        if isinstance(props, list):
+            props = _fields(props)
+        if not isinstance(props, Mapping) or not isinstance(names, list):
+            raise ValueError("Invalid properties or required fields")
+        return {**_fields(names), **props}
+    return dict(contract)
+
+
+def _extract_contract_required_paths(contract: Any, prefix: str = "") -> list[tuple[str, Any]]:
+    paths = []
+    for k, spec in _fields(contract).items():
+        path = f"{prefix}/{_escape(k)}"
+        if isinstance(spec, Mapping):
+            t = spec.get("type", "object")
+            paths.append((path, t))
+            if t == "object" and ("type" not in spec or any(
+                key in spec for key in ("properties", "required", "required_fields", "fields")
+            )):
+                paths.extend(_extract_contract_required_paths(spec, path))
+        else:
+            paths.append((path, spec if isinstance(spec, str) else None))
     return paths
 
 
+def _check_contract_value(value: Any, spec: Any, path: str, report: VerificationReport) -> None:
+    if isinstance(spec, Mapping):
+        t = spec.get("type", "object" if spec else None)
+    else:
+        t = spec if isinstance(spec, str) else None
+    if t and not any(_matches_json_type(value, kind) for kind in (t if isinstance(t, list) else [t])):
+        report.add_error("CONTRACT_TYPE_MISMATCH", path, f"Expected {t}, got {type(value).__name__}.")
+        return
+    if not isinstance(spec, Mapping):
+        return
+    if "enum" in spec and value not in spec["enum"]:
+        report.add_error("CONTRACT_ENUM_MISMATCH", path, f"Expected one of {spec['enum']}.")
+    if isinstance(value, list) and isinstance(spec.get("items"), Mapping):
+        for i, item in enumerate(value):
+            _check_contract_value(item, spec["items"], f"{path}/{i}", report)
+    if isinstance(value, Mapping) and ("type" not in spec or any(
+        k in spec for k in ("properties", "fields", "required", "required_fields")
+    )):
+        _check_fields(value, spec, path, report)
+
+
+def _check_fields(doc: Mapping[str, Any], contract: Any, prefix: str, report: VerificationReport) -> None:
+    fields = _fields(contract)
+    for key, spec in fields.items():
+        path = f"{prefix}/{_escape(key)}"
+        if key not in doc:
+            report.add_error("CONTRACT_MISSING_FIELD", path, "Missing declared output field.")
+        else:
+            _check_contract_value(doc[key], spec, path, report)
+    if isinstance(contract, Mapping) and contract.get("additionalProperties") is False:
+        for key in doc.keys() - fields.keys() - ({"case_id"} if not prefix else set()):
+            report.add_error("CONTRACT_EXTRA_FIELD", prefix + "/" + key, "Unexpected output field.")
+
+
 def project_to_contract(canonical_record: Mapping[str, Any], case_data: Mapping[str, Any]) -> dict[str, Any]:
-    """Project an internal canonical record to the dynamic output_contract requested by case.json."""
     contract = case_data.get("output_contract")
-    projected: dict[str, Any] = {}
-    if "case_id" in case_data:
-        projected["case_id"] = case_data["case_id"]
-
+    projected = {"case_id": case_data["case_id"]} if "case_id" in case_data else {}
     cm = canonical_record.get("contract_mapping") or {}
+    targets = []
     for fmap in cm.get("field_maps") or []:
-        if not isinstance(fmap, Mapping):
-            continue
-        found, val = _get_json_pointer(canonical_record, str(fmap.get("source_path") or ""))
+        source, target = fmap["source_path"], fmap["target_path"]
+        parts = _parts(target)
+        if any(parts[:len(old)] == old or old[:len(parts)] == parts for old in targets):
+            raise ValueError(f"Overlapping projection target {target}")
+        targets.append(parts)
+        found, val = _get_json_pointer(canonical_record, source)
         if found and (val is not None or fmap.get("preserve_null", True)):
-            _set_json_pointer(projected, str(fmap.get("target_path") or ""), val)
-
-    # Copy matching top-level fields already named by contract if not yet projected
-    for target_ptr, _ in _extract_contract_required_paths(contract):
-        exists, _ = _get_json_pointer(projected, target_ptr)
-        if not exists:
-            found_src, src_val = _get_json_pointer(canonical_record, target_ptr)
-            if found_src:
-                _set_json_pointer(projected, target_ptr, src_val)
+            _set_json_pointer(projected, target, val)
+        elif fmap.get("required"):
+            raise ValueError(f"Required mapping cannot resolve {source} -> {target}")
+    for target, _ in _extract_contract_required_paths(contract or {}):
+        if not _get_json_pointer(projected, target)[0]:
+            found, val = _get_json_pointer(canonical_record, target)
+            if found:
+                _set_json_pointer(projected, target, val)
     return projected
 
 
 def is_canonical_record(data: Mapping[str, Any]) -> bool:
-    """Distinguish canonical Schema 1.0.0 records from projected Harbor output_contract payloads."""
-    return "schema_version" in data or {"fact_ledger", "paper_cards", "contract_mapping"} <= set(data.keys())
+    return "contract_mapping" in data or {"schema_version", "run", "anchors"} <= data.keys()
 
 
 def verify_output_contract(
     result_data: Mapping[str, Any],
     case_data: Mapping[str, Any] | None,
     report: VerificationReport,
+    *,
+    projected: bool | None = None,
 ) -> None:
-    """Validate case_id preservation, contract_mapping consistency, and dynamic output_contract requirements."""
-    cm = result_data.get("contract_mapping")
+    if projected is None:
+        projected = not is_canonical_record(result_data)
+    cm = None if projected else result_data.get("contract_mapping")
     root_status = result_data.get("status")
     if isinstance(cm, Mapping):
         unmapped = cm.get("unmapped_required_fields") or []
@@ -299,24 +352,18 @@ def verify_output_contract(
     if isinstance(cm, Mapping):
         expected_sha = hash_output_contract(contract)
         recorded_sha = cm.get("output_contract_sha256")
-        if recorded_sha and recorded_sha != ("0" * 64) and recorded_sha != expected_sha:
+        if recorded_sha != expected_sha:
             report.add_error(
                 "CONTRACT_HASH_MISMATCH",
                 "contract_mapping.output_contract_sha256",
                 f"Recorded contract sha256 {recorded_sha} != actual {expected_sha}.",
             )
 
-    target_doc = project_to_contract(result_data, case_data) if is_canonical_record(result_data) else result_data
-    for target_ptr, expected_t in _extract_contract_required_paths(contract):
-        exists, val = _get_json_pointer(target_doc, target_ptr)
-        if not exists:
-            report.add_error("CONTRACT_MISSING_FIELD", target_ptr, f"Missing required output_contract field '{target_ptr}'.")
-        elif expected_t and not _matches_json_type(val, expected_t):
-            report.add_error(
-                "CONTRACT_TYPE_MISMATCH",
-                target_ptr,
-                f"Field '{target_ptr}' expected '{expected_t}', got {type(val).__name__}.",
-            )
+    try:
+        target_doc = result_data if projected else project_to_contract(result_data, case_data)
+        _check_fields(target_doc, contract, "", report)
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        report.add_error("CONTRACT_MAPPING_ERROR", "contract_mapping", str(exc))
 
 
 def safe_partial_result(
@@ -344,7 +391,7 @@ def safe_partial_result(
                 "code": error_code,
                 "message": error_message,
                 "severity": "blocking",
-                "affected_ids": [case_id],
+                "affected_ids": [],
             }
         ],
         "modifications": [],

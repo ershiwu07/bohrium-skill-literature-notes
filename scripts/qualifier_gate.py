@@ -124,7 +124,28 @@ def verify_qualifiers_and_limitations(
         flags = set(item.get("flags") or [])
         item_quals = item.get("qualifiers") or []
 
+        zh = item.get("statement_zh", "")
+        if (_UNIVERSAL_QUANTIFIER_RE.search(zh) and not _CONDITIONAL_SCOPE_RE.search(zh)
+                and not any(_qualifier_present_in_text(q.get("text", ""), zh) for q in expected_quals)):
+            report.add_error("UNFLAGGED_QUALIFIER_DROP", loc, "Check universal wording in the delivered statement.", "REPLACE_SPAN")
+            continue
+        # Shared anchor/type alone cannot certify a changed numerical condition.
+        for q in expected_quals:
+            numbers = set(re.findall(r"[+-]?\d+(?:\.\d+)?", normalize_text(q.get("text", ""))))
+            candidates = [v for v in item_quals if v.get("type") == q.get("type")
+                          and set(v.get("anchor_ids", [])) & set(q.get("anchor_ids", []))]
+            if numbers and candidates and not any(
+                numbers <= set(re.findall(r"[+-]?\d+(?:\.\d+)?", normalize_text(v.get("text", ""))))
+                for v in candidates
+            ):
+                report.add_risk("QUALIFIER_RISK", loc, "Check numeric condition against the cited fact.")
+                break
         if not risk.missing_qualifiers:
+            if not _CONDITIONAL_SCOPE_RE.search(zh) and not any(
+                _qualifier_present_in_text(q.get("text", ""), zh) for q in expected_quals
+            ):
+                report.add_risk("QUALIFIER_RISK", loc, "Review scope in the delivered language separately from source text.")
+                continue
             kept_quals += 1
             continue
 
@@ -219,6 +240,8 @@ def verify_qualifiers_and_limitations(
             for kid in lim_kids:
                 if kid not in ki_map:
                     report.add_error("DANGLING_REFERENCE", l_loc, f"Limitation references unknown knowledge_item_id '{kid}'.")
+                elif ki_map[kid].get("paper_id") != card.get("paper_id"):
+                    report.add_error("CROSS_PAPER_EVIDENCE", l_loc, f"Item {kid} belongs to a different paper.")
             if lim.get("origin") == "AUTHOR_STATED":
                 has_ki_anchor = any(ki_map[k].get("anchor_ids") for k in lim_kids if k in ki_map)
                 if not lim_aids and not has_ki_anchor:
@@ -250,11 +273,14 @@ def verify_qualifiers_and_limitations(
         )
         if root_status == "complete" and has_neg_signal:
             comp_neg = comp.get("limitations_negative_results") if isinstance(comp, Mapping) else []
-            if not comp_neg and not lims:
+            negative_ids = {kid for kid, item in ki_map.items() if item.get("paper_id") == pid
+                            and set(item.get("argument_roles", [])) & {"NEGATIVE_RESULT", "COUNTEREXAMPLE"}}
+            covered = {kid for entry in [*(comp_neg or []), *lims] for kid in entry.get("knowledge_item_ids", [])}
+            if (not comp_neg and not lims) or (negative_ids and not negative_ids.intersection(covered)):
                 report.add_error(
                     "NEGATIVE_RESULT_DROPPED",
                     f"paper_cards[{p_idx}].comparison.limitations_negative_results",
-                    "Paper contains NEGATIVE_RESULT/COUNTEREXAMPLE evidence, but limitations_negative_results and limitations are both empty.",
+                    "Link negative results or counterexamples to a limitation or the negative-results dimension.",
                     suggested_action="REPLACE_SPAN",
                 )
 

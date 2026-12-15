@@ -32,30 +32,31 @@ def excerpt_matches_text(excerpt: str, target_text: str) -> int:
     norm_target = normalize_text(target_text)
     if not norm_excerpt or not norm_target:
         return 0
-    if norm_excerpt.isascii() and len(norm_excerpt) < 12:
-        pattern = r"(?<![a-z0-9])" + re.escape(norm_excerpt) + r"(?![a-z0-9])"
-        hits = len(re.findall(pattern, norm_target))
-        if hits:
-            return hits
-    else:
-        hits = norm_target.count(norm_excerpt)
-        if hits:
-            return hits
+    def count(needle: str, haystack: str) -> int:
+        left = right = ""
+        if needle.isascii() and len(needle) < 12:
+            left, right = r"(?<![a-z0-9])", r"(?![a-z0-9])"
+        if needle[0].isdigit():
+            left += r"(?<![\d.+-])"
+        if needle[-1].isdigit():
+            right += r"(?!\d|\.\d)"
+        return len(re.findall(left + re.escape(needle) + right, haystack))
 
+    hits = count(norm_excerpt, norm_target)
+    if hits:
+        return hits
     comp_excerpt = compact_match_text(excerpt)
-    comp_target = compact_match_text(target_text)
-    if len(comp_excerpt) < 6 or (comp_excerpt.isascii() and len(comp_excerpt) < 12):
+    if len(comp_excerpt) < (12 if comp_excerpt.isascii() else 6):
         return 0
-    hits = comp_target.count(comp_excerpt)
+    hits = count(comp_excerpt, compact_match_text(target_text))
     if hits:
         return hits
 
-    # Fallback for hyphenated compounds split across PDF line wraps (e.g., "English-\nto-German" vs "English-to-German")
-    dehyph_excerpt = comp_excerpt.replace("-", "")
-    dehyph_target = comp_target.replace("-", "")
-    if len(dehyph_excerpt) < 12:
-        return 0
-    return dehyph_target.count(dehyph_excerpt)
+    # Only retry real line wraps. Never strip numeric signs.
+    def wrapped(text: str) -> str:
+        return compact_match_text(re.sub(r"(?<=[a-zA-Z])-\s*\n\s*(?=[a-zA-Z])", "-", text))
+
+    return count(wrapped(excerpt), wrapped(target_text)) if "\n" in excerpt + target_text else 0
 
 
 class SourceTextIndex:
@@ -66,11 +67,12 @@ class SourceTextIndex:
         self._by_source_full: dict[str, str] = {}
         self._default_pages: dict[str, str] = {}
         self._default_full: str = ""
+        self._supplied = source_corpus is not None
         self._load(source_corpus)
 
     @property
     def has_corpus(self) -> bool:
-        return bool(self._by_source_full or self._default_full or self._by_source_pages or self._default_pages)
+        return self._supplied
 
     @staticmethod
     def _coerce_pages(raw: Any) -> tuple[dict[str, str], str]:
@@ -94,10 +96,10 @@ class SourceTextIndex:
                 for bundle in source_corpus:
                     sid = str((bundle.get("source") or {}).get("source_id") or "")
                     pages, full = self._coerce_pages(bundle["pages"])
-                    if sid:
-                        self._by_source_pages[sid] = pages
-                        self._by_source_full[sid] = full
-                self._default_full = "\n".join(self._by_source_full.values())
+                    if not sid or sid in self._by_source_pages:
+                        raise ValueError(f"Missing or duplicate source_id {sid!r}")
+                    self._by_source_pages[sid] = pages
+                    self._by_source_full[sid] = full
                 return
         if isinstance(source_corpus, Mapping) and "pages" in source_corpus and isinstance(source_corpus.get("source"), Mapping):
             sid = str(source_corpus["source"].get("source_id") or "")
@@ -105,8 +107,8 @@ class SourceTextIndex:
             if sid:
                 self._by_source_pages[sid] = pages
                 self._by_source_full[sid] = full
-            self._default_pages = pages
-            self._default_full = full
+            if not sid:
+                raise ValueError("Missing source_id in bundle")
             return
         if isinstance(source_corpus, Mapping) and "pages" not in source_corpus and any(
             isinstance(v, (Mapping, list, str)) for v in source_corpus.values()
@@ -120,8 +122,7 @@ class SourceTextIndex:
                     pages, full = self._coerce_pages(payload)
                     self._by_source_pages[str(sid)] = pages
                     self._by_source_full[str(sid)] = full
-                self._default_full = "\n".join(self._by_source_full.values())
-            return
+                return
         self._default_pages, self._default_full = self._coerce_pages(source_corpus)
 
     def get_pages(self, source_id: str | None) -> dict[str, str]:
@@ -155,11 +156,15 @@ def verify_anchor_against_source(anchor: Mapping[str, Any], source_index: Source
     pages = source_index.get_pages(source_id)
     full_text = source_index.get_full_text(source_id)
     if not pages and not full_text:
-        return str(anchor.get("anchor_status") or "unbound"), None
+        return "unbound", "source_missing_or_empty"
 
     phys_page = anchor.get("physical_page")
     char_start = anchor.get("char_start")
     char_end = anchor.get("char_end")
+
+    if char_start is not None or char_end is not None:
+        if not isinstance(char_start, int) or not isinstance(char_end, int) or not 0 <= char_start < char_end:
+            return "unbound", "offset_out_of_range"
 
     if phys_page is not None and pages:
         page_key = str(phys_page)
@@ -175,8 +180,10 @@ def verify_anchor_against_source(anchor: Mapping[str, Any], source_index: Source
                 if char_end > len(page_txt):
                     return "unbound", "offset_out_of_range"
                 sliced = slice_codepoints(page_txt, char_start, char_end)
-                if normalize_text(sliced) != normalize_text(excerpt) and compact_match_text(excerpt) not in compact_match_text(sliced):
+                if normalize_text(sliced) != normalize_text(excerpt) and compact_match_text(excerpt) != compact_match_text(sliced):
                     return "unbound", "offset_excerpt_mismatch"
+                if hits > 1 and sliced == excerpt:
+                    return "unique", None
             return ("unique", None) if hits == 1 else ("ambiguous", "multiple_hits_on_page")
         other_pages = [p for p, ptext in pages.items() if excerpt_matches_text(excerpt, ptext) > 0]
         if other_pages:
@@ -188,11 +195,11 @@ def verify_anchor_against_source(anchor: Mapping[str, Any], source_index: Source
         if char_end > len(full_text):
             return "unbound", "offset_out_of_range"
         sliced = slice_codepoints(full_text, char_start, char_end)
-        if normalize_text(sliced) != normalize_text(excerpt) and compact_match_text(excerpt) not in compact_match_text(sliced):
+        if normalize_text(sliced) != normalize_text(excerpt) and compact_match_text(excerpt) != compact_match_text(sliced):
             return "unbound", "offset_excerpt_mismatch"
 
     hits = excerpt_matches_text(excerpt, full_text)
-    if hits == 1:
+    if hits == 1 or (hits > 1 and char_start is not None and full_text[char_start:char_end] == excerpt):
         return "unique", None
     if hits > 1:
         return "ambiguous", "multiple_hits_in_source"
@@ -208,6 +215,8 @@ def verify_anchors(
     """Validate all SourceAnchors, coordinates, bbox/offset geometry, excerpt_normalized, and corpus hits."""
     anchors = record.get("anchors") or []
     anchor_map: dict[str, Mapping[str, Any]] = {}
+    if source_index.has_corpus and len(source_ids) > 1 and not source_index._by_source_pages:
+        report.add_error("UNSCOPED_SOURCES", "sources", "Multiple sources require individually named bundles.")
     corpus_checked = 0
     corpus_unique_hits = 0
 
@@ -265,7 +274,11 @@ def verify_anchors(
         if source_index.has_corpus and excerpt:
             corpus_checked += 1
             computed_status, diag = verify_anchor_against_source(anc, source_index)
-            if diag and diag.startswith("page_mismatch:"):
+            if aid and computed_status != "unique":
+                anchor_map[aid] = dict(anc, anchor_status=computed_status)
+            if computed_status == "unbound" and anc.get("anchor_status") == "unbound":
+                report.add_warning("UNBOUND_ANCHOR", loc, f"Unverified excerpt ({diag}).")
+            elif diag and diag.startswith("page_mismatch:"):
                 report.add_error("ANCHOR_PAGE_MISMATCH", loc, f"Anchor page mismatch ({diag}).", suggested_action="REANCHOR")
             elif diag == "offset_excerpt_mismatch" or diag == "offset_out_of_range":
                 report.add_error("ANCHOR_OFFSET_MISMATCH", loc, f"Offset verification failed ({diag}).", suggested_action="REANCHOR")
@@ -274,7 +287,7 @@ def verify_anchors(
             else:
                 corpus_unique_hits += 1 if computed_status == "unique" else 0
                 if anc.get("anchor_status") == "unique" and computed_status == "ambiguous":
-                    report.add_warning(
+                    report.add_error(
                         "ANCHOR_AMBIGUOUS_IN_CORPUS",
                         loc,
                         "Anchor marked 'unique' matched multiple locations in source text; refine page or span.",
@@ -312,6 +325,7 @@ def verify_anchors(
             if parent_tbl not in table_ids_by_source.get(sid, set()):
                 report.add_warning("MISSING_PARENT_TABLE", f"anchor:{aid}", f"continuation_of='{parent_tbl}' not seen in anchors.")
 
+    report.metrics["anchor_corpus_checked"] = corpus_checked
     report.metrics["anchor_count"] = len(anchor_map)
     report.metrics["anchor_corpus_unique_rate"] = round(corpus_unique_hits / corpus_checked, 4) if corpus_checked else None
     return anchor_map

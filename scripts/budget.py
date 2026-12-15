@@ -101,11 +101,11 @@ def verify_run_budget(
     if isinstance(ocr_pages, bool) or not isinstance(ocr_pages, int) or ocr_pages < 0:
         report.add_error("INVALID_OCR_PAGES", "run.ocr_pages", f"ocr_pages must be >= 0, got {ocr_pages!r}.")
 
-    if run_status == "budget_exceeded" and root_status == "complete":
+    if run_status != root_status and not (run_status == "budget_exceeded" and root_status in ("failed", "partial")):
         report.add_error(
             "STATUS_BUDGET_INCONSISTENT",
             "status",
-            "Root status cannot be 'complete' when run.status is 'budget_exceeded'.",
+            f"Root status {root_status!r} disagrees with run.status {run_status!r}.",
             suggested_action="DISCLOSE_UNCERTAINTY",
         )
 

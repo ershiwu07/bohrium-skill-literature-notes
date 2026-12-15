@@ -70,3 +70,10 @@
   - `scripts/qualifier_gate.py`：扩展 `_CONDITIONAL_SCOPE_RE`，识别自然中文学术限定语写法（如 `在 CIFAR-10（...）下`、`在 ... 测试下/数据集中/基准上`），同时以负向先行断言保持对全称误泛化（`在所有情况下`）与纯时态短语（`在训练中`）的拦截能力。
   - `scripts/audit_batch.py`：`--build-packet` 在非 `--all-pending` 模式下自动调用 `verify_notes_bundle` 传入实时校验报告，无需手动预先写入 `flags[]` 即可打包高风险 `QUALIFIER_RISK` 条目。
 - 回归与合规复核：新增 `test_v25_letter_appendix_chinese_scope_and_audit_batch_cli_auto_report`，运行 `pytest -v`（39 passed）、示例校验（`ok: true`）与 `--preflight .`（`PASS`）全绿并推送 `origin/main`。
+
+## 2026-12-15｜v2.6 分阶段生成、证据核验与交付收口
+
+- 根据此前单次生成截断、局部对象覆盖、交叉引用缺口等问题，引入 scripts/build_notes.py、references/workflow.md。按来源和阶段追加工作片段，按 ID 修改字段，保留上一版，检查累计预算。SKILL.md 补充正文承诺和目标内容的核对流程。
+- 区分离线结构检查、有源核验和外部契约终检。修复空源、错源、重复命中、负号与错页偏移、跨篇归属、派生单位、条件传播、别名候选、冲突顺序和续表误合并。批量复核重建白名单并校验版本，结构补丁重置关联的语义复核状态。
+- 绑定实际契约哈希，保留全部声明字段，支持数组路径和嵌套检查，禁止直接导出草稿或带阻断的结果。保持 Canonical Schema 1.0.0。
+- Windows Python 3.12.10 全量 pytest -v 通过 56 项，无跳过。新增 17 项含临时双页合成 PDF、文档示例逐进程执行、失败回滚和降级交付。标准无源示例通过，blocking / risk / warning 均为 0。包预检通过，29 个文件。尚未在官方 Linux Harbor 或真实模型上重新测量 v2.6 的通过率、成本和用时。

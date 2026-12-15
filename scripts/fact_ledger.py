@@ -15,6 +15,7 @@ try:
         intervals_compatible,
         is_percent_like,
         normalize_text,
+        normalize_unit,
         parse_decimal,
         term_occurs_in_text,
         ulp_interval,
@@ -27,6 +28,7 @@ except ImportError:
         intervals_compatible,
         is_percent_like,
         normalize_text,
+        normalize_unit,
         parse_decimal,
         term_occurs_in_text,
         ulp_interval,
@@ -58,12 +60,17 @@ def build_sentence_whitelists(record: Mapping[str, Any]) -> dict[str, frozenset[
     """Construct isolated allowed evidence ID sets per KnowledgeItem and PaperCard LinkedText claim."""
     whitelists: dict[str, frozenset[str]] = {}
     ki_evidence: dict[str, set[str]] = {}
+    facts = {f.get("fact_id"): f for f in record.get("fact_ledger", []) if isinstance(f, Mapping)}
 
     for item in record.get("knowledge_items") or []:
         if not isinstance(item, Mapping) or not item.get("item_id"):
             continue
         iid = str(item["item_id"])
         allowed = {str(x) for x in (item.get("fact_ids") or [])} | {str(x) for x in (item.get("anchor_ids") or [])}
+        for obj in [item, *(facts.get(fid, {}) for fid in item.get("fact_ids", []))]:
+            allowed.update(obj.get("anchor_ids", []))
+            for qual in obj.get("qualifiers", []):
+                allowed.update(qual.get("anchor_ids", []))
         whitelists[iid] = frozenset(allowed)
         ki_evidence[iid] = allowed
 
@@ -179,6 +186,24 @@ def verify_fact_ledger_and_aliases(
     all_object_ids = _check_cross_object_id_uniqueness(record, report)
     root_status = record.get("status")
 
+    allowed_sources = {card.get("paper_id"): set(card.get("source_ids", []))
+                       for card in record.get("paper_cards", []) if isinstance(card, Mapping)}
+
+    def check_owner(obj, pid, location):
+        for aid in obj.get("anchor_ids", []):
+            if aid in anchor_map and anchor_map[aid].get("source_id") not in allowed_sources.get(pid, set()):
+                report.add_error("CROSS_PAPER_EVIDENCE", location, f"Anchor {aid} is outside paper {pid}.")
+        for qual in obj.get("qualifiers", []):
+            check_owner(qual, pid, location + ".qualifiers")
+
+    for card in record.get("paper_cards", []):
+        pid = card.get("paper_id")
+        for kind in ("native_sections", "alias_map", "limitations"):
+            for obj in card.get(kind, []):
+                check_owner(obj, pid, f"{pid}.{kind}")
+                for role in obj.get("argument_roles", []):
+                    check_owner(role, pid, f"{pid}.argument_roles")
+
     uncertainty_ids: set[str] = set()
     uncertainty_affected: set[str] = set()
     for idx, unc in enumerate(record.get("uncertainties") or []):
@@ -204,6 +229,7 @@ def verify_fact_ledger_and_aliases(
             fact_map[fid] = fact
 
         pid = fact.get("paper_id")
+        check_owner(fact, pid, loc)
         if pid not in paper_ids:
             report.add_error("DANGLING_REFERENCE", loc, f"Fact references unknown paper_id '{pid}'.")
 
@@ -219,6 +245,9 @@ def verify_fact_ledger_and_aliases(
 
         ev_status = fact.get("evidence_status")
         if ev_status == "SUPPORTED":
+            for qual in fact.get("qualifiers", []):
+                if any(anchor_map.get(a, {}).get("anchor_status") != "unique" for a in qual.get("anchor_ids", [])):
+                    report.add_error("NON_UNIQUE_ANCHOR_FOR_SUPPORTED", loc, "Check qualifier evidence.", "REANCHOR")
             if not aids:
                 report.add_error("UNANCHORED_SUPPORTED_CLAIM", loc, "Fact marked SUPPORTED requires >= 1 anchor_id.", suggested_action="REANCHOR")
             elif any(anchor_map.get(a, {}).get("anchor_status") != "unique" for a in aids if a in anchor_map):
@@ -253,7 +282,9 @@ def verify_fact_ledger_and_aliases(
             cform = normalize_text(str(al.get("canonical_form") or ""))
             cid = normalize_text(str(al.get("canonical_id") or ""))
             canon_target = cform or cid
-            if surf and cform:
+            if al.get("scope") != "paper_local" or al.get("status") == "candidate":
+                continue
+            if surf and cform and surf != cform:
                 edges.setdefault(surf, set()).add(cform)
             if surf and canon_target:
                 surface_targets.setdefault(surf, set()).add(cid or cform)
@@ -308,7 +339,7 @@ def verify_fact_ledger_and_aliases(
         fact_groups.setdefault((pid, spq_key), []).append((fid, fact))
         ck = normalize_text(str(fact.get("canonical_key") or ""))
         if ck:
-            fact_groups.setdefault((pid, f"ck:{ck}"), []).append((fid, fact))
+            fact_groups.setdefault((pid, f"ck:{ck}|{quals}"), []).append((fid, fact))
 
     conflict_group_anchors: dict[str, set[str]] = {}
     reported_conflict_clusters: set[tuple[str, ...]] = set()
@@ -319,29 +350,19 @@ def verify_fact_ledger_and_aliases(
         for fid, _ in group:
             conflict_group_anchors.setdefault(fid, set()).update(group_anchors)
 
-        first_obj = group[0][1].get("object") or {}
-        first_lex = str(first_obj.get("lexical") or "")
-        first_unit = first_obj.get("unit")
-        has_conflict = False
-        for _, other_fact in group[1:]:
-            other_obj = other_fact.get("object") or {}
-            other_lex = str(other_obj.get("lexical") or "")
-            other_unit = other_obj.get("unit")
-            if parse_decimal(first_lex) is not None and parse_decimal(other_lex) is not None:
-                compat, _ = decimal_interval_compatible(
-                    first_lex,
-                    other_lex,
-                    claimed_unit=first_unit,
-                    source_unit=other_unit,
-                    claimed_exact=_fact_is_exact(group[0][1]),
-                    source_exact=_fact_is_exact(other_fact),
-                )
-                if not compat:
-                    has_conflict = True
-                    break
-            elif normalize_text(first_lex) != normalize_text(other_lex):
-                has_conflict = True
-                break
+        def incompatible(left, right):
+            a, b = left.get("object", {}), right.get("object", {})
+            x, y = a.get("lexical", ""), b.get("lexical", "")
+            if parse_decimal(x) is not None and parse_decimal(y) is not None:
+                return not decimal_interval_compatible(
+                    x, y, claimed_unit=a.get("unit"), source_unit=b.get("unit"),
+                    claimed_exact=_fact_is_exact(left), source_exact=_fact_is_exact(right),
+                )[0]
+            return normalize_text(x) != normalize_text(y)
+
+        # A broad first interval must not mask a conflict between more precise values.
+        has_conflict = any(incompatible(left, right) for i, (_, left) in enumerate(group)
+                           for _, right in group[i + 1:])
         if has_conflict:
             group_fids = tuple(sorted(fid for fid, _ in group))
             if group_fids in reported_conflict_clusters:
@@ -380,11 +401,16 @@ def verify_fact_ledger_and_aliases(
         if pid not in paper_ids:
             report.add_error("DANGLING_REFERENCE", loc, f"KnowledgeItem references unknown paper_id '{pid}'.")
 
+        check_owner(item, pid, loc)
         fids = [str(f) for f in (item.get("fact_ids") or [])]
         aids = [str(a) for a in (item.get("anchor_ids") or [])]
         for fid in fids:
             if fid not in fact_map:
                 report.add_error("DANGLING_REFERENCE", loc, f"KnowledgeItem references unknown fact_id '{fid}'.")
+            elif fact_map[fid].get("paper_id") != pid:
+                report.add_error("CROSS_PAPER_EVIDENCE", loc, f"Fact {fid} is outside paper {pid}.")
+            elif item.get("evidence_status") == "SUPPORTED" and fact_map[fid].get("evidence_status") != "SUPPORTED":
+                report.add_error("UNSUPPORTED_DEPENDENCY", loc, f"Fact {fid} does not support this item.")
         for aid in aids:
             if aid not in anchor_map:
                 report.add_error("DANGLING_REFERENCE", loc, f"KnowledgeItem references unknown anchor_id '{aid}'.")
@@ -415,6 +441,9 @@ def verify_fact_ledger_and_aliases(
         ev_type = item.get("evidence_type")
 
         if ev_status == "SUPPORTED":
+            for qual in item.get("qualifiers", []):
+                if any(anchor_map.get(a, {}).get("anchor_status") != "unique" for a in qual.get("anchor_ids", [])):
+                    report.add_error("NON_UNIQUE_ANCHOR_FOR_SUPPORTED", loc, "Check qualifier evidence.", "REANCHOR")
             if not resolved_aids:
                 report.add_error("UNANCHORED_SUPPORTED_CLAIM", loc, "KnowledgeItem marked SUPPORTED requires >= 1 valid anchor.", suggested_action="REANCHOR")
             elif any(anchor_map[a].get("anchor_status") != "unique" for a in resolved_aids):
@@ -473,7 +502,7 @@ def verify_fact_ledger_and_aliases(
                     sorted(normalize_text(str(q.get("text", ""))) for q in (fobj.get("qualifiers") or []) if isinstance(q, Mapping))
                 )
                 fobj_val = normalize_text(str((fobj.get("object") or {}).get("lexical") or ""))
-                fobj_unit = normalize_text(str((fobj.get("object") or {}).get("unit") or ""))
+                fobj_unit = normalize_unit((fobj.get("object") or {}).get("unit"))
                 fact_sigs.append((
                     canonicalize_term(pid, str(fobj.get("subject") or "")),
                     normalize_text(str(fobj.get("predicate") or "")),
@@ -510,6 +539,8 @@ def verify_fact_ledger_and_aliases(
                 for kid in entry.get("knowledge_item_ids") or []:
                     if kid not in ki_map:
                         report.add_error("DANGLING_REFERENCE", e_loc, f"LinkedText references unknown knowledge_item_id '{kid}'.")
+                    elif ki_map[kid].get("paper_id") != card.get("paper_id"):
+                        report.add_error("CROSS_PAPER_EVIDENCE", e_loc, f"Item {kid} belongs to a different paper.")
                     elif dim == "core_findings" and ki_map[kid].get("evidence_status") == "PLAUSIBLE_UNSTATED":
                         if not ki_map[kid].get("uncertainty_ids") and kid not in uncertainty_affected:
                             report.add_error(
@@ -578,13 +609,13 @@ def derive_decimal(
         lexicals.append(lex)
         units.append(str(unit) if unit is not None else None)
 
-    norm_units = {normalize_text(u) for u in units if u is not None and normalize_text(u)}
+    norm_units = {normalize_unit(u) for u in units if normalize_unit(u)}
     pct_flags = {is_percent_like(lex, u) for lex, u in zip(lexicals, units, strict=True)}
-    common_unit = next((u for u in units if u), None)
+    common_unit = "%" if pct_flags == {True} else next((u for u in units if u), None)
 
+    if len(pct_flags) > 1:
+        return DerivationResult(formula_id, "incompatible", reason="percent_vs_ratio_mismatch")
     if formula_id != "ratio.v1":
-        if len(pct_flags) > 1:
-            return DerivationResult(formula_id, "incompatible", reason="percent_vs_ratio_mismatch")
         if len(norm_units) > 1:
             return DerivationResult(formula_id, "incompatible", reason="unit_mismatch")
 
@@ -606,7 +637,7 @@ def derive_decimal(
             "ok",
             value=a - b,
             interval=(a_low - b_high, a_high - b_low),
-            unit=common_unit,
+            unit="pp" if common_unit == "%" else common_unit,
         )
 
     if formula_id == "abs_delta.v1":
@@ -617,7 +648,7 @@ def derive_decimal(
         else:
             lo = min(abs(d_low), abs(d_high))
             hi = max(abs(d_low), abs(d_high))
-        return DerivationResult(formula_id, "ok", value=abs(a - b), interval=(lo, hi), unit=common_unit)
+        return DerivationResult(formula_id, "ok", value=abs(a - b), interval=(lo, hi), unit="pp" if common_unit == "%" else common_unit)
 
     # Division-based formulas: guard exact zero and zero-straddling denominator intervals
     if b == 0 or (b_low <= 0 <= b_high):
@@ -714,11 +745,14 @@ def verify_derivations(
         if out_fid in cyclic_nodes:
             continue
 
-        missing_inputs = [fid for fid in in_fids if fid not in fact_map]
+        missing_inputs = [fid for fid in in_fids if not isinstance(fid, str) or fid not in fact_map]
         if missing_inputs:
             report.add_error("DANGLING_REFERENCE", loc, f"Unknown input_fact_ids: {missing_inputs}.")
             continue
 
+        if any(fact_map[fid].get("paper_id") != fact_map[out_fid].get("paper_id") for fid in in_fids):
+            report.add_error("DERIVATION_INCOMPATIBLE", loc, "Inputs and output must belong to one paper.")
+            continue
         raw_exact_in = entry.get("exact_inputs", False)
         raw_exact_out = entry.get("exact_output", False)
         if not isinstance(raw_exact_in, bool) or not isinstance(raw_exact_out, bool):
@@ -748,7 +782,10 @@ def verify_derivations(
         if drv.unit is None and is_percent_like(out_lex, out_unit):
             report.add_error("DERIVATION_INCOMPATIBLE", loc, f"Formula '{formula_id}' yields raw ratio, but '{out_fid}' is '%'.")
             continue
-        if drv.unit and drv.unit != "%" and out_unit and normalize_text(drv.unit) != normalize_text(str(out_unit)):
+        if drv.unit == "pp" and is_percent_like(out_lex, out_unit):
+            report.add_error("DERIVATION_INCOMPATIBLE", loc, "A difference of percentages is in percentage points.")
+            continue
+        if drv.unit and drv.unit != "%" and out_unit and normalize_unit(drv.unit) != normalize_unit(out_unit):
             report.add_error("DERIVATION_INCOMPATIBLE", loc, f"Derived unit '{drv.unit}' != output unit '{out_unit}'.")
             continue
 

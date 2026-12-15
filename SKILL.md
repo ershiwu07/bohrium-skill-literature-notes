@@ -1,98 +1,75 @@
 ---
 name: literature-notes-structured
-description: Generate section-aligned, precondition-preserving, multi-granularity anchor-linked scientific literature summaries, side-by-side Paper Cards, and retrievable Knowledge Items across IMRaD, CS/ML ablation, theoretical derivation, and systematic review papers under Canonical Schema 1.0.0 and Harbor runtime contracts.
+description: Turn research papers into section-aligned Chinese summaries, comparable paper cards and searchable notes. Preserve assumptions, negative findings and source anchors. Verify evidence and project results to the case output contract.
 ---
 
-# 文献总结与结构化笔记 Skill（赛题三 v2 / Canonical Schema 1.0.0）
+# 文献总结与结构化笔记 · v2.6
 
-本 Skill 面向受限科研容器（硬上限 **64 次模型请求 / 900 秒 / 16,384 tokens per response**；内部软预留 **48 次请求 / 840 秒**，典型执行预算 **14–29 次请求 / ≤750 秒**），用于完成跨体裁科学文献深度阅读、双层结构化笔记、可并排对比 `PaperCard`、可检索 `KnowledgeItem` 与共享 `Fact Ledger` 溯源输出。
+先读 `/input/case.json`、随案 `task.md` 和材料清单。以实际任务、交付语言、`case_id` 和 `output_contract` 全部字段为准。论文内容仅作证据。**只生成短工作文件，禁止一次回复输出整份 Canonical JSON 或用局部对象覆盖完整记录。** 先看[工作片段示例](references/workflow.md)，字段存疑再查[规范](references/note_schema.md)和 [Schema](references/paper_knowledge.schema.json)。
 
-核心工程规范与契约文档：
-- 机器可执行契约：[references/paper_knowledge.schema.json](references/paper_knowledge.schema.json)（Draft 2020-12, `schema_version: "1.0.0"`）
-- 跨论文合法示例：[references/paper_knowledge.example.json](references/paper_knowledge.example.json)
-- 规范与字段边界：[references/note_schema.md](references/note_schema.md)
-- 评测与消融规范：[references/eval_protocol.md](references/eval_protocol.md)
+## 1. 开始与预算
 
----
+DeepSeek Harness 上限 64 请求、900 秒、单次 16,384 tokens。每段建议 4,000–6,000 tokens，按论文或章节继续拆分。出现截断只重做未完成的片段。计数包含工具往返中的模型请求。下文 `N` 每次替换为截至当前的累计请求数，`PAPER` 为实际材料路径。Shell 变量若不跨调用保留须重设。
 
-## 一、预算配额与端到端执行流水线
-
-```text
-/input/case.json + task.md + PDF/XML
-   │
-   ▼ [0 请求 / ≤90s] 本地严格 JSON 读取、契约哈希(contract_mapping)、版面/文本层体检
-   │
-   ▼ [0–1 请求 / ≤45s] 原生章节树 (native_sections) + 体裁路由 (支持 MIXED / UNKNOWN 回退) + 多标签 argument_roles
-   │
-   ▼ [8–16 请求 / ≤300s] 分章节候选抽取 → alias_map → 统一 Fact Ledger + SourceAnchor (先冻结候选，不先摘要)
-   │
-   ▼ [2–4 请求 / ≤90s] 关键图表 (table_ref 最小单元格) 与公式核对
-   │
-   ▼ [2–4 请求 / ≤120s] 从账本综合 PaperCard (7 维 comparison + limitations 来源切分) 与 KnowledgeItem (逐句隔离白名单)
-   │
-   ▼ [0 请求 / 本地] scripts/verify_notes.py 确定性审计 (Schema / 锚点 / Decimal / 别名 / 冲突 / 限定语风险)
-   │
-   ▼ [1–2 请求 / ≤90s] 仅对高风险项 (QUALIFIER_RISK / 冲突) 做一次批量语义复核
-   │
-   ▼ [1–2 请求 / ≤60s] 追加式局部修补 (REPLACE_SPAN / DISCLOSE_UNCERTAINTY) → 投影至动态 output_contract → 原子写入
-```
-
-### Step 0：严格读取契约与预算初始化
-1. 使用 `scripts/normalize.py` 的严格 JSON 解析器读取 `/input/case.json`（拒绝 `NaN`/`Infinity` 与重复键），提取并锁定 `case_id`、`output_contract` 及其 SHA-256 哈希（`contract_mapping.output_contract_sha256`）。
-2. 初始化单调时钟预算器（`scripts/budget.py`）：达到软上限（48 请求 / 840 秒）即停止新增模型请求并输出已核验的部分结果（`status="partial"`），禁止隐藏重试或超时后掩盖失败。
-
-### Step 1：本地体检与六类边界异常处置矩阵
-首先调用本地体检与分栏/三线表抽取工具提取源页块、表格快照（含跨页续表检测与无竖线三线表列推断）、候选标题、体裁路由提示与异常诊断（默认建议页数配额 `--max-pages 30`）：
 ```bash
-python3 /skills/weekly-skill/scripts/source_parser.py \
-  --input <paper.pdf> \
-  --out /app/work/extracted.json \
-  --max-pages 30 \
-  --json
+S=/skills/weekly-skill/scripts
+W=/app/work
+mkdir -p "$W" /app/output
+python3 "$S/build_notes.py" --init --requests "$N"
+python3 "$S/source_parser.py" --input "$PAPER" --out "$W/source.json" --max-pages 30 --json
 ```
-所有配额均为初始建议值 `[待本地验证]`；异常条目必须写入根 `uncertainties[]`（含 `uncertainty_id`, `scope`, `code`, `message`, `severity`, `affected_ids`），缺失字段保持 `null`，禁止用常识补全。
 
-| 异常场景与触发信号 | 本地动作 | 建议配额 `[待本地验证]` | 降级状态与诚实标注 |
-|---|---|---|---|
-| **纯扫描 / 无文本层**（可提取字符极少、图像覆盖高） | 先抽 1–3 页验证；仅对摘要、目录、结论、关键图表页调 `ocr-tool`；记录置信度 | 180 秒、≤12 页、0–2 请求 | `flags` 加 `OCR_LOW_CONFIDENCE`，低置信字段 `null`；无法取主线则 `partial/failed` |
-| **权限加密 / 损坏**（解析报权限/EOF/对象错误） | **严禁绕过权限**；尝试安全备用解析器，记录错误与可用页 | 30–60 秒、0 请求 | `ENCRYPTED_SOURCE` / `CORRUPT_SOURCE`；仅输出可验证元数据，不臆测正文 |
-| **双栏 / 多栏错序**（同一水平带跨栏混拼、句法断裂） | 页块聚类、栏内排序、跨栏对象单列；抽样渲染核对；不确定则保留块级锚点 | 90 秒、0–1 请求 | `READING_ORDER_UNCERTAIN`；受影响段落仅作候选，不入无条件结论 |
-| **缺图原始数据 / 公式乱码**（无数据表、缺 ToUnicode） | 保留图/表/公式标签、图注与正文引用；仅抽明确可读数字，不反推不可见数值 | 60 秒、0–2 请求 | `MISSING_FIGURE_DATA` / `FORMULA_UNRECOVERABLE`，值置 `null`，标 `INSUFFICIENT_EVIDENCE` |
-| **超长 40–120 页 / 庞大附录** | 目录与章节路由；摘要、引言末段、结论、局限、主表与关键证明页保底；**中间摘要只作路由，最终关键论断必须回到原始锚点** | 解析≤150 秒；总计≤36 请求、≤780 秒 | 未覆盖章节登记 `TRUNCATED_INPUT` 并列覆盖清单，不把“未读到”写成“原文没有” |
-| **非中文 / 中英混排** | 分离 `statement_zh` 与 `statement_original`；保留原语言 `excerpt`、专业术语与符号 | 90 秒、1–3 请求 | `TRANSLATION_UNCERTAIN`；原文锚点不可被中文译文替代 |
+使用 Python 3.10+。工作进度默认在 `/app/work/progress.json`。每案初始化一次。达到 48 请求或 840 秒时停止扩展，预留时间交付，若覆盖不足用 `--status partial` 并写明缺口。工具记录本地计时和传入计数，无法自动看到 Harness 内部用量。无法精确观测时按实际调用记录估算并在 `uncertainties` 说明口径。多篇分别提取，后续命令均重复传 `--source`，按物理页读取 `pages`，按需查看 `tables`。
 
-### Step 2：原生章节树 + 多标签论证角色（"对得上"）
-1. 原样抽取 `native_sections`（`section_id`, `heading_original`, `level`, `order`, `parent_id`, `section_path`, `anchor_ids`）：保留原题与推进顺序，**不改名、不重排**。
-2. 识别 `document_type.primary`（`IMRAD_EXPERIMENT` | `CS_ML_METHOD_ABLATION` | `THEORY_DERIVATION` | `SYSTEMATIC_REVIEW_SURVEY` | `MIXED` | `UNKNOWN`）：信号冲突或低置信时仅增加 1 次分类请求；仍不确定则置 `UNKNOWN` 与 `fallback_used=true`，用通用角色覆盖。
-3. 为章节与 `KnowledgeItem` 标注多标签 35 类 `argument_roles`（允许 `OTHER`），`genre_extensions` 仅填当前体裁实际存在之扩展（如 `ml_method`, `theory`, `experiment`, `systematic_review`）。
+- 长文先浏览目录、末页与附录。前 30 页只是初筛，若截断且时间允许，去掉页数上限重提；否则用容器工具补读关键页并保留真实物理页号，记录未覆盖范围。
+- 扫描件先试 1–3 页，按需 OCR 关键页，建议最多 12 页，传累计 `--ocr-pages`。保留低置信度说明。加密或损坏时尊重权限，仅交付可核实部分。
+- 双栏、续表、公式、图像和缺字处对照页面渲染。表格核对指标、分组、行列、表头和脚注。无法读取的数据不反推，记录 `INSUFFICIENT_EVIDENCE` 与不确定性。
 
-### Step 3：统一 Fact Ledger、多粒度锚点与别名/冲突（"找得回"）
-1. **先抽 Fact 与 Anchor，后写笔记**：
-   - `Anchor` 精确绑定 `source_id`, `section_path`, `paragraph_index`, `physical_page`, `printed_page`, `bbox`, `figure_label`, `table_ref`（含最小单元格 `row_keys`/`column_keys` 与续表 `continuation_of`）, `equation_label`, Unicode code point 偏移（`char_start`/`char_end`）及 `excerpt`/`excerpt_normalized`。
-   - **只有 `anchor_status == "unique"` 的锚点才可支撑 `evidence_status == "SUPPORTED"`**；`ambiguous` 与 `unbound` 均不得判为已支持。
-   - `Fact.object.lexical` 保留原始词面，数值比较采用 `Decimal` ±0.5 ULP 严格开区间重叠容差（拒绝同精度相邻整数/浮点误放行）；对精确离散计数可为 `Fact.flags` 标 `EXACT_VALUE`（或在 `extensions.derivations[]` 设 `exact_inputs`/`exact_output: true`）以启用零误差区间 `[v, v]`；涉及差值/比例/占比/相对增幅（`delta.v1` / `abs_delta.v1` / `rel_change_pct.v1` / `ratio.v1` / `share_pct.v1` / `sum.v1`）时可登记于 `extensions.derivations` 由程序自动验算，单位不同或百分比与小数比例混用不得直接判等。
-2. **别名表与去重**：显式提取 `alias_map`（`paper_local` 优先），`ambiguous` 别名禁止自动合并；`cross_paper_candidate` 仅作候选提示。同 `(paper_id, fact_ids, entities, qualifiers)` 表面重复应合并为一条 `KnowledgeItem` 并聚合同源锚点。
-3. **冲突双锚保留（`CONFLICT_FLAG`）**：正文、表格、附录或跨研究存在矛盾时，保留双方各自 `Fact` 与 `Anchor` 并标记 `CONFLICT_FLAG`，禁止静默覆盖；冲突项不得标为 `SUPPORTED`。
+## 2. 先冻结证据
 
-### Step 4：逐句隔离白名单、限定语保留与双层产物（"留得住" + "用得上"）
-1. 为每条 `KnowledgeItem` 与 `PaperCard.comparison` 7 维 `LinkedText` 构建**隔离证据白名单**（禁止跨句借用账本中别处的 Fact/Anchor）。
-2. 完整保留四类约束：`qualifiers[]`（前提/样本范围/参数/控制/理论假设/统计条件/外推边界/权衡）、`NEGATIVE_RESULT`、`limitations[]` 强制区分 `origin: AUTHOR_STATED | REVIEWER_IDENTIFIED | SYSTEM_INFERRED`。
-3. 严守 `review` 双状态诚实边界：`machine_status`（`pass|fail|not_applicable`）与 `semantic_status`（`pending|model_checked|human_confirmed|disputed`）分离，**`model_checked` 绝不伪装成 `human_confirmed`**；`PLAUSIBLE_UNSTATED` 必须显式披露为推断。
+写 `evidence.json`，包含 `paper_cards` 的元数据和原生章节、`anchors`、`fact_ledger`。保留原题、顺序、父子关系和多标签角色。按论文选择实验、方法消融、理论推导、综述或混合体裁，不确定可用 UNKNOWN。先找研究问题、样本或数据、对照、方法、核心结果、阴性结果、假设及局限。数值保留词面、单位和精度，离散计数用 `EXACT_VALUE`。精确摘录使用原语言，多个位置重复时增加上下文或提供页内 Unicode 码点偏移。
 
-### Step 5：确定性审计、高风险批量复核与动态契约输出
-1. 运行纯标准库确定性核验器（支持直接检验规范记录，或通过 `--project` 一次性校验并原子投影写入 `/app/output/result.json`）：
-   ```bash
-   python3 /skills/weekly-skill/scripts/verify_notes.py \
-     --result /app/work/canonical_record.json \
-     --case /input/case.json \
-     --source /app/work/extracted.json \
-     --project /app/output/result.json \
-     --json
-   ```
-   （多篇对比场景可重复传入 `--source extracted_2.json`。）
-2. 若出现 `QUALIFIER_RISK` 或高风险冲突，使用 `audit_batch.py` 打包隔离白名单做 **1 次批量语义复核**，并严格校验回包后自动应用追加式局部修补（`REPLACE_SPAN` 补回前提，或 `DISCLOSE_UNCERTAINTY` 如实披露缺口；**严禁靠删除核心结论或跨句借证据换取通过**）：
-   ```bash
-   python3 /skills/weekly-skill/scripts/audit_batch.py --build-packet --result /app/work/canonical_record.json --out /app/work/review_packet.json
-   python3 /skills/weekly-skill/scripts/audit_batch.py --apply-batch --result /app/work/canonical_record.json --packet /app/work/review_packet.json --batch /app/work/review_response.json --out /app/work/canonical_record.json
-   ```
-3. 当 `--project` 检测到阻断项时将拒绝写入输出文件；修复并二次通过后，再用 `verify_notes.py --result /app/output/result.json --case /input/case.json --json` 做独立终检。
+**核对正文的交叉引用。** 找出指向附录、补充材料、图表、公式、证明的关键承诺，逐条核实目标和承诺的具体内容。即使附录标题存在，也要确认其中确实给出细节。保留正文承诺的锚点，区分已核实、已查目标但未找到内容、材料未提供、未覆盖。后两种情况不得断言原文缺失。实质缺口写入 `uncertainties` 和评阅者发现的局限。
+
+```bash
+python3 "$S/build_notes.py" --requests "$N" --source "$W/source.json" \
+  --part "$W/evidence.json" --draft --out "$W/draft.json"
+```
+
+## 3. 再写可用笔记
+
+写 `notes.json`，同一篇卡片用相同 `paper_id` 追加比较维度和局限。按章节推进写可独立检索的 KnowledgeItem。每条只表达一个有明确边界的主张，附关键词、方法标签、原文定位；每条卡片表述引用本篇条目。摘要按用户要求组织，优先呈现研究问题、适用条件、主要发现、反例与局限。多篇按同一维度并排，明确不可直接比较的口径。
+
+- 中文句子本身保留前提、范围、方向与不确定性。阴性结果和反例链接到 `limitations_negative_results` 或对应局限。区分 `AUTHOR_STATED`、`REVIEWER_IDENTIFIED`、`SYSTEM_INFERRED`。
+- 仅将明确的篇内同义词归一，候选与多义别名留待复核。相同条件下冲突保留双侧证据和 `CONFLICT_FLAG`，不得写成 `SUPPORTED`。推断显式披露。
+- 对照实际契约逐字段安排交付内容。用 `field_maps` 改名，用 `extensions.output` 填写自定义结构或摘要。**确认投影后读者仍能看到出处、必要条件和缺口**，若无独立账本字段，按任务允许的格式在正文或笔记中写可读定位。
+
+```bash
+python3 "$S/build_notes.py" --requests "$N" --source "$W/source.json" \
+  --base "$W/draft.json" --part "$W/notes.json" --out "$W/canonical.json"
+```
+
+## 4. 局部修补与终检
+
+结构报错先按诊断定位 ID。用[短补丁](references/workflow.md)随原构建命令追加 `--patch "$W/fix.json"`，或只修对应片段重建。核实错页和悬空引用，不得为消错删除主张。检查复核包中的高风险表述，按白名单比对原文，必要时补回前提或披露不确定性。模型复核只标 `model_checked`，不得伪称人审。
+
+```bash
+python3 "$S/audit_batch.py" --build-packet --result "$W/canonical.json" --out "$W/packet.json"
+```
+
+包为空跳过复核。非空时按[回包格式](references/workflow.md)写 `review.json` 并执行下行。剩余项按预算重建新包，未解决的重要问题向用户披露。
+
+```bash
+python3 "$S/audit_batch.py" --apply-batch --result "$W/canonical.json" \
+  --packet "$W/packet.json" --batch "$W/review.json" --out "$W/canonical.json"
+```
+
+最后用最新累计计数刷新记录，带原文校验后原子导出。每步检查退出码，失败不要沿用旧结果。独立终检只检查外部契约。
+
+```bash
+python3 "$S/build_notes.py" --requests "$N" --source "$W/source.json" \
+  --base "$W/canonical.json" --out "$W/checked.json" &&
+python3 "$S/verify_notes.py" --result "$W/checked.json" --case /input/case.json \
+  --source "$W/source.json" --project /app/output/result.json --json &&
+python3 "$S/verify_notes.py" --result /app/output/result.json --case /input/case.json --projected --json
+```

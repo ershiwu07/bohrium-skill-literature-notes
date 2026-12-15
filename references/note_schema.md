@@ -1,6 +1,6 @@
 # 文献总结与结构化笔记 Schema 与核验规范（v2 / Canonical Schema 1.0.0）
 
-本规范与机器可执行契约 [paper_knowledge.schema.json](paper_knowledge.schema.json) 及合法跨论文示例 [paper_knowledge.example.json](paper_knowledge.example.json) 严格对齐，落实 `ANTIGRAVITY_HANDOFF.md` 的三项优先架构决策：
+本规范与机器可执行契约 [paper_knowledge.schema.json](paper_knowledge.schema.json) 及合法跨论文示例 [paper_knowledge.example.json](paper_knowledge.example.json) 配套使用。实际生成先读[分段构建与修补示例](workflow.md)。三项设计如下。
 1. **原生章节树 + 多标签论证角色**双层结构（不重排原论文、不强填固定模板）；
 2. **统一 Fact Ledger + 隔离证据白名单**（改写层与原始证据层分离，兼容赛题四 Nanopublication）；
 3. **确定性检查与语义复核严格分层**（`machine_status` 与 `semantic_status` 分离，`model_checked` 不等同于 `human_confirmed`）。
@@ -70,7 +70,7 @@
 - `qualifier_gate.py` 先从被引 `Fact` 冻结 `qualifier_set`，再核对改写层是否保留条件：
   - 若本地词形未命中但已带 `"QUALIFIER_RISK"` 标记送入批量语义复核，不作硬阻断（避免跨语种合法释义误杀）；
   - 若改写层丢弃全部前提（`qualifiers: []` 且正文缺失条件，尤其是改为全称泛化）且未标 `"QUALIFIER_RISK"`，则直接阻断。
-- 修补动作仅允许追加式 `modifications[]`：`REPLACE_SPAN`（回填限定条件）或 `DISCLOSE_UNCERTAINTY`（如实降级披露），禁止靠删减主结论规避风险。
+- 语义修补需追加 `modifications[]`：`REPLACE_SPAN`（回填限定条件）或 `DISCLOSE_UNCERTAINTY`（如实降级披露），禁止靠删减主结论规避风险。
 
 ### 4.3 局限来源切分（`PaperCard.limitations[]`）
 - 强制区分 `origin`：`AUTHOR_STATED`（须带正文锚点）vs `REVIEWER_IDENTIFIED` vs `SYSTEM_INFERRED`。严禁把系统推断局限伪标为 `AUTHOR_STATED`。
@@ -87,7 +87,15 @@
 | `comparison`（7 维）& `limitations` | `hybrid` | 必填维存在、`knowledge_item_ids` 闭环、`origin` 与锚点一致性 | 内容是否准确、显著、无遗漏边界 |
 | `alias_map` | `hybrid` | 无环、无悬空引用、`ambiguous` 不得自动合并、重复项检测 | 复杂同义/跨篇共指实质等价性 |
 | `KnowledgeItem` & `Fact` | `hybrid` | ID 唯一、四态枚举、孤立白名单防跨句借证据、`Decimal` ±0.5 ULP、`SUPPORTED` 须 `unique` 锚点 | 中文改写忠实度、因果方向、条件完整性 |
-| `Anchor` | `hybrid` | 页码/偏移/bbox 范围、Unicode code point 切片匹配、NFKC 摘录唯一命中、续表闭环 | 摘录是否足够支撑整句、OCR 是否失真 |
+| `Anchor` | `hybrid` | 页码/偏移/bbox 几何顺序、Unicode code point 切片匹配、NFKC 摘录唯一命中、续表闭环 | 摘录是否足够支撑整句、OCR 是否失真 |
 | `review` | `hybrid` | `machine_status` / `semantic_status` 枚举合法、`confidence` 范围 | `model_checked` ≠ `human_confirmed` |
-| `uncertainties` & `modifications` | `hybrid` | 必填字段、ID 闭环、追加式操作枚举与时间戳格式 | 异常说明与局部修补是否改善忠实度 |
-| `contract_mapping` & `run` | `machine_verifiable` | 契约 SHA-256、往返校验 `roundtrip_pass`、预算硬顶（≤900s / ≤64 请求 / ≤16384 tokens） | 无语义豁免 |
+| `uncertainties` & `modifications` | `hybrid` | 必填字段、ID 闭环、追加式操作枚举与时间戳格式提示 | 异常说明与局部修补是否改善忠实度 |
+| `contract_mapping` & `run` | `machine_verifiable` | 契约 SHA-256、往返校验 `roundtrip_pass`、传入预算数值上限（≤900s / ≤64 请求 / ≤16384 tokens） | 无语义豁免 |
+
+## 6. v2.6 工作记录与交付边界
+
+- 使用不带 case 的静态示例时，仅验证结构与内部引用。示例全零哈希属于演示占位。真实任务用构建器绑定实际契约，传入源包才能计算原文命中率。
+- 源包内按来源隔离物理页。页内精确码点区间可消解重复摘录。表格快照提供人工核对线索，脚本不证明某个单元格足以支持结论。
+- 原始百分数求差以 pp 表示百分点，相对变化率输出 %。不同量纲比值需要读者检查复合单位。跨论文仅用显式关系连接，不能直接借用另一篇的事实或锚点。
+- 本地校验器只覆盖项目用到的 Schema 约束。契约支持字段列表、字典模板、properties、required、required_fields、fields 和嵌套 items 的基本类型检查。按任务要求保留全部声明字段。外部自定义摘要要在最终修补后对照笔记重新检查。
+- 预算计数由调用方提供，单调计时从初始化开始。脚本无法直接测量模型每次响应的输出 tokens。部分交付仍须满足外部结构。独立终检仅验证投影结果；完整证据核验在投影前进行。

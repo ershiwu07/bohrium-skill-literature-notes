@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+from copy import deepcopy
+import json
 from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
@@ -119,6 +121,59 @@ def disclose_uncertainty(
         anchor_ids=[],
     )
     return unc
+
+
+def patch_fields(record: Mapping[str, Any], patches: list[dict[str, Any]]) -> dict[str, Any]:
+    """Edit named fields on existing objects only. The caller validates before publishing."""
+    data = deepcopy(record)
+    index = {}
+    for group, key, fields in (
+        ("anchors", "anchor_id", {"physical_page", "printed_page", "section_path", "paragraph_index",
+                                   "excerpt", "char_start", "char_end", "table_ref", "bbox", "source_id",
+                                   "equation_label", "figure_label"}),
+        ("knowledge_items", "item_id", {"section_ids", "fact_ids", "anchor_ids", "uncertainty_ids",
+                                        "qualifiers", "statement_zh", "statement_original", "evidence_status", "flags"}),
+        ("fact_ledger", "fact_id", {"anchor_ids", "qualifiers", "object", "evidence_status", "flags"}),
+    ):
+        for obj in data[group]:
+            index[obj[key]] = (obj, fields, group)
+    for edit in patches:
+        tid, changes = edit["target_id"], edit["set"]
+        obj, allowed, group = index[tid]
+        if not changes or set(changes) - allowed or not edit["reason"].strip():
+            raise ValueError(f"Invalid fields or missing reason for {tid}")
+        before = {key: deepcopy(obj.get(key)) for key in changes}
+        if group == "anchors" and {"excerpt", "physical_page", "source_id"} & changes.keys():
+            obj.update(char_start=None, char_end=None)
+        for key, value in changes.items():
+            if isinstance(obj.get(key), dict) and isinstance(value, dict):
+                obj[key].update(value)
+            else:
+                obj[key] = value
+        op = "REANCHOR" if group == "anchors" or "anchor_ids" in changes else (
+            "RECLASSIFY" if "evidence_status" in changes else "REPLACE_SPAN")
+        append_modification(data, modification_id=f"mod:edit:{len(data['modifications'])+1}",
+                            target_id=tid, operation=op, before=json.dumps(before, ensure_ascii=False),
+                            after=json.dumps(changes, ensure_ascii=False), reason=edit["reason"],
+                            anchor_ids=[tid] if group == "anchors" else obj.get("anchor_ids"))
+    # Evidence edits invalidate semantic verdicts on all affected descendants.
+    changed = {edit["target_id"] for edit in patches}
+    for group, key in (("fact_ledger", "fact_id"), ("knowledge_items", "item_id")):
+        for obj in data[group]:
+            refs = set(obj.get("fact_ids", [])) | set(obj.get("anchor_ids", []))
+            for qual in obj.get("qualifiers", []):
+                refs.update(qual["anchor_ids"])
+            if refs & changed or obj.get(key) in changed:
+                if "review" in obj:
+                    obj["review"].update(semantic_status="pending", confidence=None, reviewer=None)
+                if key in obj:
+                    changed.add(obj[key])
+    for card in data["paper_cards"]:
+        for entries in [*card.get("comparison", {}).values(), card.get("limitations", [])]:
+            for entry in entries:
+                if "review" in entry and (set(entry.get("knowledge_item_ids", [])) | set(entry.get("anchor_ids", []))) & changed:
+                    entry["review"].update(semantic_status="pending", confidence=None, reviewer=None)
+    return data
 
 
 def verify_modifications(

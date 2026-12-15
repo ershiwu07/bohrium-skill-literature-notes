@@ -354,6 +354,12 @@ def test_cli_end_to_end(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     ex_path = REPO_ROOT / "references" / "paper_knowledge.example.json"
     case_path = tmp_path / "case.json"
     case_path.write_text(json.dumps({"case_id": "demo:cross-paper", "output_contract": ["case_id", "paper_cards"]}), encoding="utf-8")
+    assert vn.main(["--result", str(ex_path), "--case", str(case_path), "--json"]) == 1
+    assert "CONTRACT_HASH_MISMATCH" in capsys.readouterr().out
+    rec = _load_example()
+    rec["contract_mapping"]["output_contract_sha256"] = cv.hash_output_contract(norm.read_json_strict(case_path)["output_contract"])
+    ex_path = tmp_path / "bound.json"
+    norm.atomic_write_json(ex_path, rec)
     assert vn.main(["--result", str(ex_path), "--case", str(case_path), "--json"]) == 0
     res_json = json.loads(capsys.readouterr().out)
     assert res_json["ok"] is True
@@ -569,6 +575,7 @@ def test_arbitrary_custom_harbor_contract_projection_and_projected_mode() -> Non
         },
     }
     # Without mapping executive_brief / study_table, canonical round-trip check must catch missing fields!
+    rec["contract_mapping"]["output_contract_sha256"] = cv.hash_output_contract(custom_case["output_contract"])
     rep_unmapped = vn.verify_notes_bundle(rec, case_data=custom_case)
     assert "CONTRACT_MISSING_FIELD" in {e.code for e in rep_unmapped.blocking_errors}
 
@@ -679,7 +686,6 @@ def test_source_parser_bundle_consumed_by_verify_notes_and_project_cli(tmp_path:
     rec_path = tmp_path / "canonical.json"
     case_path = tmp_path / "case.json"
     out_result_path = tmp_path / "output" / "result.json"
-    norm.atomic_write_json(rec_path, rec_single)
     norm.atomic_write_json(
         case_path,
         {
@@ -688,6 +694,8 @@ def test_source_parser_bundle_consumed_by_verify_notes_and_project_cli(tmp_path:
         },
     )
 
+    rec_single["contract_mapping"]["output_contract_sha256"] = cv.hash_output_contract(norm.read_json_strict(case_path)["output_contract"])
+    norm.atomic_write_json(rec_path, rec_single)
     rc = vn.main([
         "--result", str(rec_path),
         "--case", str(case_path),

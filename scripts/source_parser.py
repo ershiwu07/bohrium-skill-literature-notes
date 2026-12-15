@@ -27,7 +27,7 @@ except ImportError:
     from normalize import atomic_write_json
     from structure_mapper import route_document_type
 
-EXTRACTION_VERSION = "2.5.0"
+EXTRACTION_VERSION = "2.6.0"
 
 _MD_HEADING_RE = re.compile(r"^(#{1,4})\s+(.{2,90})$")
 _ROMAN_HEADING_PART = r"(?:XII|XI|IX|X|VIII|VII|VI|IV|V|III|II|I)\."
@@ -173,7 +173,7 @@ def detect_table_continuations(
                     if prev_m and prev_m.group(1).casefold() == cap_label:
                         prior_candidate = prev
                         break
-            if prior_candidate is None:
+            if prior_candidate is None and not cap_label:
                 prev_page_tables = [t for t in resolved if t.page == curr.page - 1]
                 if prev_page_tables:
                     prior_candidate = prev_page_tables[-1]
@@ -200,6 +200,10 @@ def detect_table_continuations(
         prev_page_tables = [t for t in resolved if t.page == curr.page - 1]
         if prev_page_tables:
             prior = prev_page_tables[-1]
+            # Similar publisher layout alone cannot override a different caption/header.
+            if curr.caption or (curr.headers and prior.headers and curr.headers != prior.headers):
+                resolved.append(curr)
+                continue
             at_bottom = prior.page_height > 0 and prior.bbox[3] >= 0.72 * prior.page_height
             at_top = curr.page_height > 0 and curr.bbox[1] <= 0.28 * curr.page_height
             if at_bottom and at_top and _cols_aligned(prior.col_bounds, curr.col_bounds):
@@ -465,11 +469,10 @@ def _extract_pdf(path: Path, max_pages: int | None) -> tuple[dict[str, str], int
                 "uncertainty_id": "unc:source:corrupt",
                 "scope": "source",
                 "code": "CORRUPT_SOURCE",
-                "message": f"Failed to read PDF structure: {type(exc).__name__}: {exc}",
-                "severity": "blocking",
+                "message": f"Structure probe failed ({type(exc).__name__}). Check alternate extraction.",
+                "severity": "warning",
                 "affected_ids": [],
             })
-            return {}, 0, [], [], "pypdf_probe", "corrupt", uncertainties
 
     try:
         import pdfplumber  # type: ignore[import-not-found]
@@ -529,6 +532,10 @@ def _extract_pdf(path: Path, max_pages: int | None) -> tuple[dict[str, str], int
                             if not _is_plausible_table(headers, body_rows, tbl_words):
                                 continue
 
+                            nearby = [w for w in words if by0 - 40 <= float(w["top"]) < by0
+                                      and bx0 - 8 <= float(w["x0"]) <= bx1]
+                            caption = next((line for line in reversed(_group_words_into_lines(nearby))
+                                            if re.match(r"^(?:Table|表)\s*[\w.-]*\d", line, re.I)), None)
                             extracted_tables.append(
                                 TableSnapshot(
                                     table_id=f"tbl:p{idx + 1}:{t_idx + 1}",
@@ -538,10 +545,13 @@ def _extract_pdf(path: Path, max_pages: int | None) -> tuple[dict[str, str], int
                                     col_bounds=col_bounds,
                                     headers=headers,
                                     rows=tuple(body_rows),
+                                    caption=caption,
                                 )
                             )
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        uncertainties.append({"uncertainty_id": f"unc:table:p{idx+1}", "scope": "source",
+                                              "code": "TABLE_EXTRACTION_UNCERTAIN", "severity": "warning",
+                                              "message": f"Check table on page {idx+1} ({type(exc).__name__}).", "affected_ids": []})
 
             resolved_tables, cont_uncs = detect_table_continuations(extracted_tables)
             uncertainties.extend(cont_uncs)
@@ -555,7 +565,7 @@ def _extract_pdf(path: Path, max_pages: int | None) -> tuple[dict[str, str], int
                 "severity": "blocking",
                 "affected_ids": [],
             })
-            return {}, 0, [], [], "pdfplumber", "corrupt", uncertainties
+            uncertainties[-1]["severity"] = "warning"
 
     if PdfReader is not None:
         try:
@@ -573,12 +583,19 @@ def _extract_pdf(path: Path, max_pages: int | None) -> tuple[dict[str, str], int
                 "severity": "blocking",
                 "affected_ids": [],
             })
-            return {}, 0, [], [], "pypdf_text", "corrupt", uncertainties
+            uncertainties[-1]["severity"] = "warning"
 
     pdftotext = shutil.which("pdftotext")
     if pdftotext:
-        proc = subprocess.run([pdftotext, str(path), "-"], capture_output=True, text=True, check=False)
-        if proc.returncode == 0:
+        args = [pdftotext, "-enc", "UTF-8"]
+        if max_pages:
+            args.extend(["-l", str(max_pages + 1)])  # one look-ahead page detects truncation
+        try:
+            proc = subprocess.run([*args, str(path), "-"], capture_output=True, encoding="utf-8",
+                                  errors="replace", timeout=90, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            proc = None
+        if proc is not None and proc.returncode == 0:
             raw_pages = proc.stdout.split("\f")
             if raw_pages and not raw_pages[-1].strip():
                 raw_pages = raw_pages[:-1]
@@ -591,11 +608,11 @@ def _extract_pdf(path: Path, max_pages: int | None) -> tuple[dict[str, str], int
         "uncertainty_id": "unc:source:no_pdf_backend",
         "scope": "source",
         "code": "CORRUPT_SOURCE",
-        "message": "No PDF extraction backend available (pdfplumber/pypdf/pdftotext not found).",
+        "message": "No PDF backend succeeded. Check permissions, format and installed tools.",
         "severity": "blocking",
         "affected_ids": [],
     })
-    return {}, 0, [], [], "none", "unknown", uncertainties
+    return {}, 0, [], [], "none", "corrupt" if PdfReader or pdfplumber or pdftotext else "unknown", uncertainties
 
 
 def inspect_and_extract_source(
@@ -606,8 +623,11 @@ def inspect_and_extract_source(
 ) -> dict[str, Any]:
     """Inspect a local PDF/text document, recover column order, detect anomalies, and build a Source bundle."""
     fpath = Path(path)
-    sid = source_id or f"src:{re.sub(r'[^A-Za-z0-9._:-]+', '_', fpath.stem)}"
+    if max_pages is not None and max_pages < 1:
+        raise ValueError("max_pages must be positive")
     sha = _sha256_file(fpath)
+    stem = re.sub(r"[^A-Za-z0-9._:-]+", "_", fpath.stem)[:48]
+    sid = source_id or f"src:{stem}:{sha[:12]}"
     media_type = _detect_media_type(fpath)
     uncertainties: list[dict[str, Any]] = []
     uncertain_pages: list[int] = []
@@ -625,7 +645,8 @@ def inspect_and_extract_source(
         method = "utf8_text"
         text_status = "usable" if raw_text.strip() else "absent"
 
-    for unc in uncertainties:
+    for i, unc in enumerate(uncertainties):
+        unc["uncertainty_id"] = f"unc:{sid}:{i}"
         if not unc.get("affected_ids"):
             unc["affected_ids"] = [sid]
 
@@ -666,12 +687,14 @@ def inspect_and_extract_source(
         })
 
     if max_pages is not None and total_pages > max_pages:
-        skipped_range = f"{max_pages + 1}-{total_pages}"
+        skipped_range = f"{max_pages + 1}-{total_pages}" if method != "pdftotext" else f"{max_pages + 1} onward"
+        if method == "pdftotext":
+            total_pages = None
         uncertainties.append({
             "uncertainty_id": f"unc:{sid}:truncated",
             "scope": "source",
             "code": "TRUNCATED_INPUT",
-            "message": f"Extracted first {max_pages} of {total_pages} pages; skipped pages {skipped_range}.",
+            "message": f"Extracted first {max_pages} pages; skipped pages {skipped_range}.",
             "severity": "warning",
             "affected_ids": [sid],
         })
@@ -718,11 +741,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="Print extraction summary JSON to stdout.")
 
     args = parser.parse_args(argv)
-    bundle = inspect_and_extract_source(args.input, source_id=args.source_id, max_pages=args.max_pages)
+    try:
+        bundle = inspect_and_extract_source(args.input, source_id=args.source_id, max_pages=args.max_pages)
+    except (OSError, ValueError) as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}))
+        return 1
     if args.out:
         atomic_write_json(args.out, bundle)
     if args.json or not args.out:
-        summary = {k: v for k, v in bundle.items() if k != "pages"} if args.out else bundle
+        summary = {k: v for k, v in bundle.items() if k not in ("pages", "tables")} if args.out else bundle
         print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0
 

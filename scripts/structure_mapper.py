@@ -232,6 +232,9 @@ def verify_native_structure(
                 )
             else:
                 parent_edges.setdefault(sec_id, set()).add(str(parent_id))
+                parent = local_sections[parent_id]
+                if sec.get("level", 1) <= parent.get("level", 1) or sec.get("order", 0) <= parent.get("order", 0):
+                    report.add_warning("SECTION_HIERARCHY", f"section:{sec_id}", "Check parent order and level.")
 
         for cyc in find_graph_cycles(parent_edges):
             report.add_error(
@@ -248,6 +251,9 @@ def verify_native_structure(
             continue
         pid = str(item.get("paper_id") or "")
         valid_secs = sections_by_paper.get(pid, set())
+        for role in item.get("argument_roles") or []:
+            if role not in ALLOWED_ARGUMENT_ROLES:
+                report.add_error("INVALID_ARGUMENT_ROLE", f"knowledge_items[{k_idx}].argument_roles", f"Unknown role {role!r}.")
         for sec_id in item.get("section_ids") or []:
             if sec_id not in valid_secs:
                 report.add_error(

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
 import sys
 from collections.abc import Mapping, Sequence
@@ -18,11 +19,11 @@ from typing import Any
 
 try:
     from .fact_ledger import ALLOWED_EVIDENCE_STATES, build_sentence_whitelists
-    from .normalize import VerificationReport, atomic_write_json, loads_json_strict, read_json_strict
+    from .normalize import VerificationReport, atomic_write_json, canonical_json, loads_json_strict, read_json_strict
     from .repair import append_modification, apply_replace_span, disclose_uncertainty
 except ImportError:
     from fact_ledger import ALLOWED_EVIDENCE_STATES, build_sentence_whitelists
-    from normalize import VerificationReport, atomic_write_json, loads_json_strict, read_json_strict
+    from normalize import VerificationReport, atomic_write_json, canonical_json, loads_json_strict, read_json_strict
     from repair import append_modification, apply_replace_span, disclose_uncertainty
 
 ALLOWED_QUALIFIER_VERDICTS: frozenset[str] = frozenset({
@@ -36,7 +37,6 @@ ALLOWED_SUGGESTED_ACTIONS: frozenset[str] = frozenset({
     "REPLACE_SPAN",
     "DISCLOSE_UNCERTAINTY",
     "RECLASSIFY",
-    "REANCHOR",
 })
 
 _HIGH_RISK_FLAGS: frozenset[str] = frozenset({"QUALIFIER_RISK", "CONFLICT_FLAG", "AMBIGUOUS_ALIAS"})
@@ -100,6 +100,7 @@ def build_review_packet(
     report: VerificationReport | None = None,
     *,
     only_high_risk: bool = True,
+    limit: int | None = None,
 ) -> dict[str, Any]:
     """Assemble a priority-ordered batch semantic review packet with isolated per-claim whitelists."""
     whitelists = build_sentence_whitelists(record)
@@ -126,6 +127,8 @@ def build_review_packet(
         loc = f"knowledge_items[{idx}]"
         is_flagged = bool(flags & _HIGH_RISK_FLAGS) or (loc in risk_locs)
         is_pending = (item.get("review") or {}).get("semantic_status") == "pending"
+        if (item.get("review") or {}).get("semantic_status") in ("human_confirmed", "model_checked"):
+            continue
         if only_high_risk and not is_flagged:
             continue
         if not only_high_risk and not (is_flagged or is_pending):
@@ -153,7 +156,7 @@ def build_review_packet(
                 "paper_id": item.get("paper_id"),
                 "statement_zh": item.get("statement_zh"),
                 "statement_original": item.get("statement_original"),
-                "flags": list(flags),
+                "flags": sorted(flags),
                 "current_evidence_status": item.get("evidence_status"),
                 "expected_qualifiers": expected_quals,
                 "allowed_evidence_ids": sorted(whitelists.get(iid, frozenset())),
@@ -174,6 +177,8 @@ def build_review_packet(
             loc = f"paper_cards[{p_idx}].comparison.core_findings[{c_idx}]"
             linked_kids = [str(k) for k in (finding.get("knowledge_item_ids") or [])]
             is_risky = (loc in risk_locs) or any(k in selected_ki_ids for k in linked_kids)
+            if (finding.get("review") or {}).get("semantic_status") in ("human_confirmed", "model_checked"):
+                continue
             if only_high_risk and not is_risky:
                 continue
             if not only_high_risk and not (is_risky or (finding.get("review") or {}).get("semantic_status") == "pending"):
@@ -195,11 +200,17 @@ def build_review_packet(
             ))
 
     candidates.sort(key=lambda pair: -pair[0])
-    ordered_claims = [c for _, c in candidates]
+    if limit is not None and limit < 1:
+        raise ValueError("Review limit must be positive")
+    ordered_claims = [c for _, c in candidates[:limit]]
     referenced_ids = {eid for c in ordered_claims for eid in c["allowed_evidence_ids"]}
 
     return {
         "schema_version": "review_packet.v1",
+        "record_sha256": hashlib.sha256(canonical_json(record).encode("utf-8")).hexdigest(),
+        "only_high_risk": only_high_risk,
+        "limit": limit,
+        "remaining": len(candidates) - len(ordered_claims),
         "expected_claim_ids": [c["claim_id"] for c in ordered_claims],
         "whitelists": {c["claim_id"]: c["allowed_evidence_ids"] for c in ordered_claims},
         "claims": ordered_claims,
@@ -266,11 +277,11 @@ def parse_review_batch(
         seen_ids.append(cid)
 
         ev_status = item.get("evidence_status")
-        if ev_status not in ALLOWED_EVIDENCE_STATES:
+        if not isinstance(ev_status, str) or ev_status not in ALLOWED_EVIDENCE_STATES:
             return ReviewBatchResult(status="failed", failure_reason=f"invalid_evidence_status:{cid}:{ev_status!r}")
 
         q_verdict = item.get("qualifier_verdict")
-        if q_verdict not in ALLOWED_QUALIFIER_VERDICTS:
+        if not isinstance(q_verdict, str) or q_verdict not in ALLOWED_QUALIFIER_VERDICTS:
             return ReviewBatchResult(status="failed", failure_reason=f"invalid_qualifier_verdict:{cid}:{q_verdict!r}")
 
         note = item.get("coverage_note")
@@ -311,11 +322,18 @@ def parse_review_batch(
             return ReviewBatchResult(status="failed", failure_reason=f"supported_with_dropped_qualifier:{cid}:{q_verdict}")
 
         action = item.get("suggested_action")
-        if action is not None and action not in ALLOWED_SUGGESTED_ACTIONS:
+        if action is not None and (not isinstance(action, str) or action not in ALLOWED_SUGGESTED_ACTIONS):
             return ReviewBatchResult(status="failed", failure_reason=f"invalid_suggested_action:{cid}:{action!r}")
         if action == "DISCLOSE_UNCERTAINTY" and ev_status == "SUPPORTED":
             return ReviewBatchResult(status="failed", failure_reason=f"disclose_uncertainty_on_supported:{cid}")
 
+        if action == "REPLACE_SPAN" and (not isinstance(item.get("replacement_text"), str)
+                                         or not item["replacement_text"].strip()):
+            return ReviewBatchResult(status="failed", failure_reason=f"missing_replacement:{cid}")
+        if cid.startswith("comparison:") and (action == "RECLASSIFY" or (
+            ev_status != "SUPPORTED" and action != "DISCLOSE_UNCERTAINTY"
+        )):
+            return ReviewBatchResult(status="failed", failure_reason=f"finding_requires_disclosure:{cid}")
         validated.append(
             ReviewAssessment(
                 claim_id=cid,
@@ -363,6 +381,7 @@ def apply_review_batch(record: Mapping[str, Any], batch: ReviewBatchResult) -> d
         if isinstance(k, dict) and k.get("item_id")
     }
 
+    actual_anchors = {a["anchor_id"] for a in updated.get("anchors", [])}
     mod_seq = len(updated.get("modifications") or []) + 1
     unc_seq = len(updated.get("uncertainties") or []) + 1
 
@@ -375,7 +394,7 @@ def apply_review_batch(record: Mapping[str, Any], batch: ReviewBatchResult) -> d
                 "confidence": None,
                 "reviewer": "batch_model_review",
             }
-            anchor_refs = [eid for eid in ass.evidence_ids if eid.startswith("anchor:")]
+            anchor_refs = [eid for eid in ass.evidence_ids if eid in actual_anchors]
             if not anchor_refs:
                 anchor_refs = list(ki.get("anchor_ids") or [])
 
@@ -446,7 +465,17 @@ def apply_review_batch(record: Mapping[str, Any], batch: ReviewBatchResult) -> d
                         "confidence": None,
                         "reviewer": "batch_model_review",
                     }
-                    if ass.suggested_action == "REPLACE_SPAN" and ass.replacement_text:
+                    if ass.suggested_action == "DISCLOSE_UNCERTAINTY":
+                        disclose_uncertainty(
+                            updated, uncertainty_id=f"unc:batch:{unc_seq}", scope="knowledge_item" if entry.get("knowledge_item_ids") else "run",
+                            code="BATCH_REVIEW_UNCERTAINTY", message=f"{ass.claim_id}: {ass.coverage_note}",
+                            severity="warning", affected_ids=entry.get("knowledge_item_ids") or [pid],
+                            modification_id=f"mod:batch:{mod_seq}",
+                        )
+                        entry["text"] = f"证据待核实（{ass.coverage_note}）：" + entry["text"]
+                        unc_seq += 1
+                        mod_seq += 1
+                    elif ass.suggested_action == "REPLACE_SPAN" and ass.replacement_text:
                         old_txt = str(entry.get("text") or "")
                         entry["text"] = ass.replacement_text
                         linked_kids = entry.get("knowledge_item_ids") or []
@@ -459,14 +488,14 @@ def apply_review_batch(record: Mapping[str, Any], batch: ReviewBatchResult) -> d
                             before=old_txt,
                             after=ass.replacement_text,
                             reason=ass.coverage_note,
-                            anchor_ids=[eid for eid in ass.evidence_ids if eid.startswith("anchor:")],
+                            anchor_ids=[eid for eid in ass.evidence_ids if eid in actual_anchors],
                         )
                         mod_seq += 1
 
     return updated
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def _main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build or apply strict single-shot semantic review batches.")
     parser.add_argument("--build-packet", action="store_true", help="Build a review_packet.v1 JSON from --result.")
     parser.add_argument("--apply-batch", action="store_true", help="Validate and apply --batch JSON using --packet.")
@@ -474,21 +503,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--packet", metavar="FILE", help="Review packet JSON (for --apply-batch).")
     parser.add_argument("--batch", metavar="FILE", help="Model review_batch.v1 response JSON (for --apply-batch).")
     parser.add_argument("--out", metavar="FILE", help="Output file path (atomic UTF-8 JSON write).")
+    parser.add_argument("--limit", type=int, default=12, help="Cap claims per packet. Rebuild for remaining claims.")
     parser.add_argument("--all-pending", action="store_true", help="Include all semantic_status=pending claims, not only high-risk.")
     parser.add_argument("--json", action="store_true", help="Print output/status JSON to stdout.")
 
     args = parser.parse_args(argv)
     record = read_json_strict(args.result)
 
+    try:
+        from .verify_notes import verify_notes_bundle
+    except ImportError:
+        from verify_notes import verify_notes_bundle
+    report = verify_notes_bundle(record)
+    if any(e.code.startswith("SCHEMA_") for e in report.blocking_errors):
+        raise ValueError("Fix structural errors before semantic review")
     if args.build_packet:
-        report = None
-        if not args.all_pending:
-            try:
-                from .verify_notes import verify_notes_bundle
-            except ImportError:
-                from verify_notes import verify_notes_bundle
-            report = verify_notes_bundle(record)
-        packet = build_review_packet(record, report, only_high_risk=not args.all_pending)
+        packet = build_review_packet(record, report, only_high_risk=not args.all_pending, limit=args.limit)
         if args.out:
             atomic_write_json(args.out, packet)
         if args.json or not args.out:
@@ -500,6 +530,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(json.dumps({"ok": False, "error": "--apply-batch requires --packet and --batch."}), file=sys.stderr)
             return 2
         packet = read_json_strict(args.packet)
+        current = build_review_packet(record, report, only_high_risk=packet["only_high_risk"], limit=packet["limit"])
+        if packet != current:
+            raise ValueError("Stale or altered review packet. Rebuild from current record.")
         batch_raw_text = Path(args.batch).read_text(encoding="utf-8")
         expected = frozenset(str(cid) for cid in (packet.get("expected_claim_ids") or []))
         whitelists = {
@@ -511,6 +544,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(json.dumps({"ok": False, "status": res.status, "failure_reason": res.failure_reason, "legacy_warnings": list(res.legacy_warnings)}, ensure_ascii=False, indent=2))
             return 1
         updated = apply_review_batch(record, res)
+        post = verify_notes_bundle(updated)
+        before = {(e.code, e.location) for e in report.blocking_errors}
+        after = {(e.code, e.location) for e in post.blocking_errors}
+        if after - before or (after and after == before):
+            raise ValueError(f"Review did not safely resolve blockers: {sorted(after)}")
         if args.out:
             atomic_write_json(args.out, updated)
         if args.json or not args.out:
@@ -519,6 +557,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     parser.print_help()
     return 2
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    try:
+        return _main(argv)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        return 1
 
 
 if __name__ == "__main__":
